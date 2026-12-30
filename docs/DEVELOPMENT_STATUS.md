@@ -9,7 +9,7 @@ Last updated: 2026-12-30.
 - Added Apache-2.0 license for original GrokBot material and documented MIT notice preservation for any donor code; no donor source files have been copied yet.
 - Added Phase 0 architecture, stack, roadmap, security, universal tool, MCP, repository audit, acceptance, decision, blocker, status, test and next-step documentation.
 - Added the Debian/XFCE/Xvfb/Chromium/x11vnc/noVNC desktop image.
-- Added an authenticated loopback desktop manager with per-agent container/network/home volume, create/list/start/stop/delete, persistent metadata, bounded container resources, strict Origin allowlist, agent-scoped PNG screenshot, and fixed click/type/key actions.
+- Added an authenticated loopback desktop manager with per-agent container/network/home volume, create/list/start/stop/restart/delete, persistent metadata, bounded container resources, strict Origin allowlist, agent-scoped PNG screenshot, fixed click/double-click/move/type/key/scroll actions, and per-action screenshot feedback.
 - Added CORS support for the dashboard's agent identity header and a CI smoke script that starts the image with the POC's restrictions and verifies X11, x11vnc, noVNC HTTP, loopback publishing, and the unprivileged UID.
 - Added a dependency-light universal tool registry package with versioned descriptors, a bounded JSON Schema validator, category metadata, agent assignment/scopes, permission tiers, sensitive-operation approval binding, timeouts, cooperative cancellation, output/input limits, safe retry policies, idempotency keys, concurrency limits, structured errors, audit/result hooks, and reliability percentiles.
 - Added registry and manager acceptance tests.
