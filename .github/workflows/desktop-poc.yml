@@ -31,8 +31,10 @@ jobs:
         run: npm run desktop:test
       - name: Run universal tool registry tests
         run: npm run tools:test
-      - name: Run agent runtime tests
-        run: npm run agent:test
+      - name: Run agent runtime unit tests
+        run: npm run agent:unit
+      - name: Run agent system integration tests (90-second ceiling)
+        run: timeout 90s npm run agent:system
       - name: Run runtime host tests
         run: npm run host:test
       - name: Run MCP supervisor tests
