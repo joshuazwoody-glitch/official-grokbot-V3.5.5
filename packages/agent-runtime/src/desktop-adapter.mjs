@@ -170,7 +170,16 @@ export function createDesktopRegistryAdapter(options = {}) {
         'Press a key or combination on your assigned desktop and capture a fresh screenshot. Inspect the result before repeating.',
         { type: 'object', properties: { keys: { type: 'string', minLength: 1, maxLength: 64 } },
           required: ['keys'], additionalProperties: false },
-        (args, context) => action(context.agentId, 'key', args, context.signal), 'normal-execution', 'desktop:control')
+        (args, context) => action(context.agentId, 'key', args, context.signal), 'normal-execution', 'desktop:control'),
+      descriptorFor('desktop.scroll', 'Desktop scroll',
+        'Scroll vertically or horizontally at the given pointer location and inspect the fresh screenshot to verify the visible change.',
+        { type: 'object', properties: {
+          x: { type: 'integer', minimum: 0, maximum: 4095 },
+          y: { type: 'integer', minimum: 0, maximum: 4095 },
+          deltaX: { type: 'integer', minimum: -2000, maximum: 2000 },
+          deltaY: { type: 'integer', minimum: -2000, maximum: 2000 }
+        }, required: ['deltaX', 'deltaY'], additionalProperties: false },
+        (args, context) => action(context.agentId, 'scroll', args, context.signal), 'normal-execution', 'desktop:control')
     ];
     for (const original of items) {
       const execute = original._execute;
@@ -187,7 +196,7 @@ export function createDesktopRegistryAdapter(options = {}) {
       scopes: ['desktop:read'], maxPermissionLevel: 'read-only'
     })];
     if (options.allowDesktopControl === true) {
-      for (const id of ['desktop.click', 'desktop.type', 'desktop.key']) {
+      for (const id of ['desktop.click', 'desktop.type', 'desktop.key', 'desktop.scroll']) {
         assigned.push(registry.assignAgentTool(agentId, id, {
           scopes: ['desktop:control'], maxPermissionLevel: 'normal-execution'
         }));

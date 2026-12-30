@@ -337,6 +337,22 @@ export function createPlaywrightBrowserAdapter(options = {}) {
     return { ...(await inspectPage(page)), ...(await screenshotPage(page)), actionVerifiedBy: 'post-action DOM and screenshot' };
   }
 
+  async function scroll(agentId, deltaX, deltaY, signal) {
+    if (!Number.isInteger(deltaX) || !Number.isInteger(deltaY) ||
+        Math.abs(deltaX) > 2000 || Math.abs(deltaY) > 2000 ||
+        (deltaX === 0 && deltaY === 0)) {
+      throw new Error('Browser scroll requires a non-zero deltaX or deltaY between -2000 and 2000');
+    }
+    const { page } = await activePage(agentId, signal);
+    await page.mouse.wheel(deltaX, deltaY);
+    await page.waitForTimeout(350);
+    return {
+      ...(await inspectPage(page)),
+      ...(await screenshotPage(page)),
+      actionVerifiedBy: 'post-scroll DOM and screenshot'
+    };
+  }
+
   async function fill(agentId, selector, value, signal) {
     if (typeof value !== 'string' || value.length > 4000) throw new Error('Browser fill value must be a string no longer than 4000 characters');
     const { page } = await activePage(agentId, signal);
@@ -414,7 +430,15 @@ export function createPlaywrightBrowserAdapter(options = {}) {
           value: { type: 'string', maxLength: 4000 }
         }, required: ['locator', 'value'], additionalProperties: false },
         (args, context) => fill(context.agentId, args.locator, args.value, context.signal),
-        'sensitive-operation', ['browser:control'], true)
+        'sensitive-operation', ['browser:control'], true),
+      descriptor('browser.scroll', 'Scroll browser page',
+        'Scroll the current page by bounded horizontal and vertical deltas. Inspect the returned DOM and fresh screenshot to verify the visible result.',
+        { type: 'object', properties: {
+          deltaX: { type: 'integer', minimum: -2000, maximum: 2000 },
+          deltaY: { type: 'integer', minimum: -2000, maximum: 2000 }
+        }, required: ['deltaX', 'deltaY'], additionalProperties: false },
+        (args, context) => scroll(context.agentId, args.deltaX, args.deltaY, context.signal),
+        'normal-execution', ['browser:control'])
     ];
     for (const item of definitions) {
       const execute = item._execute;
@@ -437,7 +461,7 @@ export function createPlaywrightBrowserAdapter(options = {}) {
         }));
       }
       if (options.allowBrowserControl === true) {
-        for (const id of ['browser.navigate', 'browser.click', 'browser.fill']) {
+        for (const id of ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll']) {
           assigned.push(registry.assignAgentTool(agentId, id, {
             scopes: ['browser:control'],
             maxPermissionLevel: 'sensitive-operation'

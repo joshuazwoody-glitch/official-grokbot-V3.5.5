@@ -356,6 +356,7 @@ test('browser control grants are opt-in and revoked when an agent is downgraded'
   assert.ok(enabled.includes('browser.navigate'));
   assert.ok(enabled.includes('browser.click'));
   assert.ok(enabled.includes('browser.fill'));
+  assert.ok(enabled.includes('browser.scroll'));
 
   await system.registerAgent('agent-system', { allowBrowserControl: false });
   const disabled = system.discoverTools('agent-system').map((tool) => tool.id);
@@ -363,6 +364,7 @@ test('browser control grants are opt-in and revoked when an agent is downgraded'
   assert.ok(!disabled.includes('browser.navigate'));
   assert.ok(!disabled.includes('browser.click'));
   assert.ok(!disabled.includes('browser.fill'));
+  assert.ok(!disabled.includes('browser.scroll'));
 });
 
 test('revoking one browser control tool disables all mutating browser tools but keeps read access', async (t) => {
@@ -388,4 +390,5 @@ test('revoking one browser control tool disables all mutating browser tools but 
   assert.ok(!ids.includes('browser.navigate'));
   assert.ok(!ids.includes('browser.click'));
   assert.ok(!ids.includes('browser.fill'));
+  assert.ok(!ids.includes('browser.scroll'));
 });

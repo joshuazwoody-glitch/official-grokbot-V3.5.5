@@ -34,6 +34,7 @@ function createFakePlaywright() {
     getByTestId: () => locator,
     waitForTimeout: async () => {},
     screenshot: async () => PNG,
+    mouse: { wheel: async (deltaX, deltaY) => { calls.push('wheel:' + deltaX + ':' + deltaY); } },
     setDefaultTimeout: () => {}
   };
   const context = {
@@ -114,7 +115,7 @@ test('registers Playwright tools and applies distinct read/control grants per ag
   await adapter.assignAgent('agent-a', { allowBrowserControl: true });
   await adapter.assignAgent('agent-b', { allowBrowserControl: false });
   assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id).sort(), [
-    'browser.click', 'browser.fill', 'browser.inspect', 'browser.navigate', 'browser.screenshot', 'browser.tabs'
+    'browser.click', 'browser.fill', 'browser.inspect', 'browser.navigate', 'browser.scroll', 'browser.screenshot', 'browser.tabs'
   ]);
   assert.deepEqual(registry.discover('agent-b').map((tool) => tool.id).sort(), [
     'browser.inspect', 'browser.screenshot', 'browser.tabs'
@@ -194,4 +195,19 @@ test('browser context request guard blocks subresources outside the administrato
   assert.equal(await fake.runRoute('https://docs.example.test/app.js'), 'continued');
   assert.equal(await fake.runRoute('https://not-allowed.example/track.js'), 'aborted');
   assert.equal(await fake.runRoute('http://127.0.0.1/admin'), 'aborted');
+});
+
+test('browser scroll is granted only with browser control and returns DOM/screenshot verification', async () => {
+  const { registry, adapter, fake } = setup();
+  await adapter.assignAgent('agent-a', { allowBrowserControl: true });
+  await adapter.assignAgent('agent-b', { allowBrowserControl: false });
+  assert.ok(registry.discover('agent-a').some((tool) => tool.id === 'browser.scroll'));
+  assert.ok(!registry.discover('agent-b').some((tool) => tool.id === 'browser.scroll'));
+  const result = await registry.invoke({
+    toolId: 'browser.scroll', version: '1.0.0', agentId: 'agent-a',
+    input: { deltaX: 0, deltaY: 600 }
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.actionVerifiedBy, 'post-scroll DOM and screenshot');
+  assert.match(fake.calls.find((call) => call.startsWith('wheel:')), /^wheel:0:600$/);
 });

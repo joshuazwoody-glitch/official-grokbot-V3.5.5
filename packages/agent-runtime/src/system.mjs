@@ -131,12 +131,12 @@ export function createGrokBotSystem(options = {}) {
       }
     }
     if (previousConfig?.allowDesktopControl === true && safeConfig.allowDesktopControl !== true) {
-      for (const toolId of ['desktop.click', 'desktop.type', 'desktop.key']) {
+      for (const toolId of ['desktop.click', 'desktop.type', 'desktop.key', 'desktop.scroll']) {
         registry.revokeAgentTool(agentId, toolId);
       }
     }
     if (previousConfig?.allowBrowserControl === true && safeConfig.allowBrowserControl !== true) {
-      for (const toolId of ['browser.navigate', 'browser.click', 'browser.fill']) {
+      for (const toolId of ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll']) {
         registry.revokeAgentTool(agentId, toolId);
       }
     }

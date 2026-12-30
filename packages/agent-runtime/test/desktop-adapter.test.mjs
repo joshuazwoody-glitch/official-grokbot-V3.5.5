@@ -43,7 +43,7 @@ test('registers desktop tools but discovers only explicitly assigned tools', asy
   adapter.assignAgent('agent-a', { allowDesktopControl: true });
   adapter.assignAgent('agent-b');
   assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id).sort(),
-    ['desktop.click', 'desktop.key', 'desktop.screenshot', 'desktop.type']);
+    ['desktop.click', 'desktop.key', 'desktop.screenshot', 'desktop.scroll', 'desktop.type']);
   assert.deepEqual(registry.discover('agent-b').map((tool) => tool.id), ['desktop.screenshot']);
 });
 
@@ -101,4 +101,36 @@ test('rejects non-loopback desktop manager endpoints', () => {
   assert.throws(() => createDesktopRegistryAdapter({
     registry, managerUrl: 'http://192.168.1.2:8890', token: TOKEN
   }), /loopback/);
+});
+
+test('desktop scroll is a registry-authorized action followed by a fresh screenshot', async (t) => {
+  const { baseUrl, calls } = await withManager(t);
+  const registry = createToolRegistry();
+  const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
+  adapter.assignAgent('agent-a', { allowDesktopControl: true });
+  const result = await registry.invoke({
+    toolId: 'desktop.scroll', version: '1.0.0', agentId: 'agent-a', taskId: 'task-scroll',
+    input: { x: 20, y: 30, deltaX: 0, deltaY: 400 }
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.action, 'scroll');
+  assert.equal(result.data.screenshotCaptured, true);
+  assert.ok(calls.some((call) => call.url.endsWith('/actions/scroll') &&
+    call.agent === 'agent-a' && call.body.deltaY === 400));
+  assert.ok(calls.some((call) => call.url.endsWith('/screenshot') && call.agent === 'agent-a'));
+});
+
+test('desktop scroll is not discoverable or executable without desktop-control grant', async (t) => {
+  const { baseUrl, calls } = await withManager(t);
+  const registry = createToolRegistry();
+  const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
+  adapter.assignAgent('agent-a');
+  assert.ok(!registry.discover('agent-a').some((tool) => tool.id === 'desktop.scroll'));
+  const result = await registry.invoke({
+    toolId: 'desktop.scroll', version: '1.0.0', agentId: 'agent-a',
+    input: { deltaX: 0, deltaY: 100 }
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'TOOL_UNAUTHORIZED');
+  assert.equal(calls.length, 0);
 });
