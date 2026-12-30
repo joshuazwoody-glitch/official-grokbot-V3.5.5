@@ -101,6 +101,7 @@ async function readBody(request) {
 function sendJson(response, status, body) {
   const payload = JSON.stringify(body);
   response.writeHead(status, {
+    ...response.getHeaders(),
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
@@ -282,7 +283,19 @@ export async function createDesktopManager(options = {}) {
       }
 
       const origin = request.headers.origin;
-      if (origin && !allowedOrigins.has(origin)) throw new HttpError(403, 'Origin is not allowed');
+      if (origin) {
+        if (!allowedOrigins.has(origin)) throw new HttpError(403, 'Origin is not allowed');
+        response.setHeader('access-control-allow-origin', origin);
+        response.setHeader('vary', 'Origin');
+        response.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
+        response.setHeader('access-control-allow-headers', 'Authorization, Content-Type');
+        response.setHeader('access-control-max-age', '600');
+        if (request.method === 'OPTIONS') {
+          response.writeHead(204);
+          response.end();
+          return;
+        }
+      }
       if (!isAuthorized(request, token)) throw new HttpError(401, 'Bearer token required');
 
       if (request.method === 'GET' && url.pathname === '/desktops') {
