@@ -63,7 +63,7 @@ test('refuses host-launched stdio servers unless explicitly trusted', () => {
   };
   assert.throws(() => validateMcpServerConfig(base), /trust acknowledgement/);
   assert.throws(() => validateMcpServerConfig({
-    ...base, stdio: { ...base.stdio, trustAcknowledged: true, executionBoundary: 'trusted-host' }
+    ...base, stdio: { ...base.stdio, command: 'node', trustAcknowledged: true, executionBoundary: 'trusted-host' }
   }), /absolute/);
   assert.doesNotThrow(() => validateMcpServerConfig({
     ...base, stdio: { ...base.stdio, cwd: '/opt/mcp', trustAcknowledged: true, executionBoundary: 'trusted-host' }
@@ -72,7 +72,7 @@ test('refuses host-launched stdio servers unless explicitly trusted', () => {
 
 test('registers a server and connects only an explicitly assigned agent', async () => {
   const fake = createFakeFactory();
-  const supervisor = createMcpSupervisor({ connectorFactory: fake.factory, allowedRemoteHosts: ['mcp.example.test'] });
+  const supervisor = createMcpSupervisor({ connectorFactory: fake.factory, allowedRemoteHosts: ['mcp.example.test'], authorizeTool: async () => true });
   supervisor.addServer(config());
   await assert.rejects(() => supervisor.connect('demo-server', 'agent-b'), { code: 'MCP_AGENT_UNAUTHORIZED' });
   const health = await supervisor.connect('demo-server', 'agent-a');
@@ -102,7 +102,7 @@ test('discovers only the tools, resources, prompts and templates assigned to an 
 
 test('blocks tool/resource/prompt operations outside the agent allowlist', async () => {
   const { factory } = createFakeFactory();
-  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'] });
+  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'], authorizeTool: async () => true });
   supervisor.addServer(config());
   await supervisor.connect('demo-server', 'agent-a');
   await assert.rejects(() => supervisor.invokeTool('demo-server', 'agent-a', 'delete_record', {}), { code: 'MCP_TOOL_UNAUTHORIZED' });
@@ -142,7 +142,7 @@ test('bounds discovered and returned data; disconnects server sessions on remova
     connector.client.listTools = async () => ({ tools: [{ name: 'huge', description: 'x'.repeat(10_000), inputSchema: { type: 'object' } }] });
     return connector;
   };
-  const supervisor = createMcpSupervisor({ connectorFactory: wrappedFactory, allowedRemoteHosts: ['mcp.example.test'] });
+  const supervisor = createMcpSupervisor({ connectorFactory: wrappedFactory, allowedRemoteHosts: ['mcp.example.test'], authorizeTool: async () => true });
   supervisor.addServer(config({ maxOutputBytes: 2048 }));
   await assert.rejects(() => supervisor.connect('demo-server', 'agent-a'), { code: 'MCP_CONNECT_FAILED' });
   await supervisor.removeServer('demo-server');
@@ -157,7 +157,7 @@ test('supports reconnect, health, enable/disable, and removal', async () => {
   assert.equal(supervisor.health('demo-server', 'agent-a').status, 'connected');
   await supervisor.reconnect('demo-server', 'agent-a');
   assert.equal(supervisor.health('demo-server', 'agent-a').status, 'connected');
-  supervisor.setEnabled('demo-server', false);
+  await supervisor.setEnabled('demo-server', false);
   assert.equal(supervisor.health('demo-server', 'agent-a').status, 'disconnected');
   assert.equal(supervisor.removeServer('demo-server'), true);
   assert.equal(supervisor.listServers().length, 0);
@@ -172,4 +172,28 @@ test('fails closed when audit persistence is unavailable', async () => {
   });
   supervisor.addServer(config());
   await assert.rejects(() => supervisor.connect('demo-server', 'agent-a'), { code: 'MCP_CONNECT_FAILED' });
+});
+
+test('MCP tool invocation requires the central permission/approval callback', async () => {
+  const { factory } = createFakeFactory();
+  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'] });
+  supervisor.addServer(config());
+  await supervisor.connect('demo-server', 'agent-a');
+  await assert.rejects(
+    () => supervisor.invokeTool('demo-server', 'agent-a', 'read_status', {}),
+    { code: 'MCP_POLICY_NOT_CONFIGURED' }
+  );
+});
+
+test('MCP tools default to sensitive and approval-required unless explicitly classified', async () => {
+  const { factory } = createFakeFactory();
+  const supervisor = createMcpSupervisor({
+    connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'],
+    authorizeTool: async () => true
+  });
+  supervisor.addServer(config());
+  await supervisor.connect('demo-server', 'agent-a');
+  const discovered = supervisor.discover('demo-server', 'agent-a');
+  assert.equal(discovered.tools[0].policy.level, 'sensitive-operation');
+  assert.equal(discovered.tools[0].policy.requiresApproval, true);
 });

@@ -66,8 +66,25 @@ function validateAgentAccess(value) {
       tools: unique(access.tools),
       resources: unique(access.resources),
       prompts: unique(access.prompts),
-      resourceTemplates: unique(access.resourceTemplates)
+      resourceTemplates: unique(access.resourceTemplates),
+      toolPolicies: {}
     };
+    const policies = access.toolPolicies ?? {};
+    if (!isPlainObject(policies)) throw new TypeError(agentId + '.toolPolicies must be an object');
+    const permittedLevels = new Set(['read-only', 'normal-execution', 'external-communication', 'sensitive-operation', 'administrative-operation']);
+    for (const [toolName, policy] of Object.entries(policies)) {
+      if (!normalized[agentId].tools.includes(toolName) || !isPlainObject(policy)) {
+        throw new TypeError('toolPolicies may only describe tools in the agent allowlist');
+      }
+      const level = policy.level ?? 'sensitive-operation';
+      const scopes = policy.scopes ?? [];
+      const requiresApproval = policy.requiresApproval ?? (level !== 'read-only' && level !== 'normal-execution');
+      if (!permittedLevels.has(level) || !Array.isArray(scopes) ||
+          scopes.some((scope) => typeof scope !== 'string') || typeof requiresApproval !== 'boolean') {
+        throw new TypeError('Invalid tool policy for ' + toolName);
+      }
+      normalized[agentId].toolPolicies[toolName] = { level, scopes: [...new Set(scopes)], requiresApproval };
+    }
     if (normalized[agentId].tools.some((name) => !TOOL_PATTERN.test(name)) ||
         normalized[agentId].prompts.some((name) => !TOOL_PATTERN.test(name))) {
       throw new TypeError('Tool and prompt allowlists must contain valid names');
@@ -86,10 +103,13 @@ function validateRemote(remote, options) {
   } catch {
     throw new TypeError('Remote MCP URL is invalid');
   }
-  if (url.username || url.password || url.hash) throw new TypeError('Remote MCP URL must not contain credentials or a fragment');
+  if (url.username || url.password || url.hash || url.search) {
+    throw new TypeError('Remote MCP URL must not contain credentials, query strings, or a fragment; use a secret reference for authentication');
+  }
+  const normalizedHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const localNames = new Set(['localhost', '127.0.0.1', '::1']);
-  const local = localNames.has(url.hostname.toLowerCase());
-  const literalIp = isIP(url.hostname.replace(/^\[|\]$/g, '')) !== 0;
+  const local = localNames.has(normalizedHost);
+  const literalIp = isIP(normalizedHost) !== 0;
   if (literalIp && !local) throw new TypeError('Remote MCP IP literals are blocked; use an administrator-approved hostname');
   if (local) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new TypeError('Local MCP URL must use HTTP or HTTPS');
@@ -209,6 +229,7 @@ export function createMcpSupervisor(options = {}) {
   const connectorFactory = options.connectorFactory;
   if (typeof connectorFactory !== 'function') throw new TypeError('connectorFactory is required');
   const audit = options.onAudit ?? (async () => {});
+  const authorizeTool = options.authorizeTool;
   const resolveSecret = options.resolveSecret ?? (async () => { throw new McpError('MCP_SECRET_UNAVAILABLE', 'No secret resolver is configured'); });
   const allowedRemoteHosts = options.allowedRemoteHosts ?? [];
   const servers = new Map();
@@ -274,9 +295,9 @@ export function createMcpSupervisor(options = {}) {
       if (connector.transport) await connector.client.connect(connector.transport);
       else if (!connector.connected) throw new McpError('MCP_CONNECTOR_INVALID', 'Connector did not connect its MCP client');
 
-      await refresh(serverId, agentId);
       session.status = 'connected';
       session.connectedAt = new Date().toISOString();
+      await refresh(serverId, agentId);
       session.lastCheckedAt = session.connectedAt;
       session.lastError = null;
       await auditEvent({ kind: 'mcp-connected', serverId, agentId, transport: config.transport, at: session.connectedAt });
@@ -296,11 +317,12 @@ export function createMcpSupervisor(options = {}) {
     accessFor(config, agentId);
     const session = getSession(serverId, agentId);
     try {
+      const requestOptions = { maxTotalTimeout: config.requestTimeoutMs };
       const [tools, resources, resourceTemplates, prompts] = await withTimeout(Promise.all([
-        session.client.listTools(),
-        session.client.listResources(),
-        session.client.listResourceTemplates?.() ?? Promise.resolve({ resourceTemplates: [] }),
-        session.client.listPrompts()
+        session.client.listTools({}, requestOptions),
+        session.client.listResources({}, requestOptions),
+        session.client.listResourceTemplates?.({}, requestOptions) ?? Promise.resolve({ resourceTemplates: [] }),
+        session.client.listPrompts({}, requestOptions)
       ]), config.requestTimeoutMs, 'MCP discovery timed out');
       session.tools = tools.tools ?? [];
       session.resources = resources.resources ?? [];
@@ -329,6 +351,7 @@ export function createMcpSupervisor(options = {}) {
       inputSchema: item.inputSchema,
       outputSchema: item.outputSchema ?? null,
       annotations: item.annotations ?? {},
+      policy: access.toolPolicies[item.name] ?? { level: 'sensitive-operation', scopes: [], requiresApproval: true },
       serverId,
       agentId
     }));
@@ -350,6 +373,18 @@ export function createMcpSupervisor(options = {}) {
 
     const startedAt = new Date().toISOString();
     const inputDigest = digest(args);
+    const policy = access.toolPolicies[toolName] ?? { level: 'sensitive-operation', scopes: [], requiresApproval: true };
+    if (typeof authorizeTool !== 'function') {
+      throw new McpError('MCP_POLICY_NOT_CONFIGURED', 'MCP tool calls must be routed through the central tool permission and approval policy');
+    }
+    const authorized = await authorizeTool({
+      serverId, agentId, toolId: 'mcp.' + serverId + '.' + toolName,
+      toolName, permissionLevel: policy.level, requiredScopes: policy.scopes,
+      requiresApproval: policy.requiresApproval, inputDigest
+    });
+    if (authorized !== true && authorized?.allowed !== true) {
+      throw new McpError('MCP_TOOL_UNAUTHORIZED', 'Central tool policy denied this MCP tool call');
+    }
     let result;
     try {
       result = await withTimeout(session.client.callTool({ name: toolName, arguments: args }, {
@@ -370,7 +405,7 @@ export function createMcpSupervisor(options = {}) {
     const session = getSession(serverId, agentId);
     if (!access.resources.includes(uri)) throw new McpError('MCP_RESOURCE_UNAUTHORIZED', 'Resource URI is not assigned to this agent');
     if (!session.resources.some((item) => item.uri === uri)) throw new McpError('MCP_RESOURCE_NOT_FOUND', 'Resource URI was not discovered');
-    const result = await withTimeout(session.client.readResource({ uri }), config.requestTimeoutMs, 'MCP resource read timed out');
+    const result = await withTimeout(session.client.readResource({ uri }, { maxTotalTimeout: config.requestTimeoutMs }), config.requestTimeoutMs, 'MCP resource read timed out');
     bounded(result, config.maxOutputBytes);
     await auditEvent({ kind: 'mcp-resource-read', serverId, agentId, resourceDigest: digest(uri), at: new Date().toISOString() });
     return result;
@@ -382,7 +417,7 @@ export function createMcpSupervisor(options = {}) {
     const session = getSession(serverId, agentId);
     if (!access.prompts.includes(promptName)) throw new McpError('MCP_PROMPT_UNAUTHORIZED', 'Prompt is not assigned to this agent');
     if (!session.prompts.some((item) => item.name === promptName)) throw new McpError('MCP_PROMPT_NOT_FOUND', 'Prompt was not discovered');
-    const result = await withTimeout(session.client.getPrompt({ name: promptName, arguments: args }), config.requestTimeoutMs, 'MCP prompt request timed out');
+    const result = await withTimeout(session.client.getPrompt({ name: promptName, arguments: args }, { maxTotalTimeout: config.requestTimeoutMs }), config.requestTimeoutMs, 'MCP prompt request timed out');
     bounded(result, config.maxOutputBytes);
     await auditEvent({ kind: 'mcp-prompt-get', serverId, agentId, promptName, inputDigest: digest(args), at: new Date().toISOString() });
     return result;
@@ -411,14 +446,14 @@ export function createMcpSupervisor(options = {}) {
     return true;
   }
 
-  function setEnabled(serverId, enabled) {
+  async function setEnabled(serverId, enabled) {
     if (typeof enabled !== 'boolean') throw new TypeError('enabled must be boolean');
     const state = servers.get(serverId);
     if (!state) throw new McpError('MCP_SERVER_NOT_FOUND', 'MCP server is not installed');
     state.config.enabled = enabled;
     if (!enabled) {
       for (const session of [...connections.values()].filter((s) => s.serverId === serverId)) {
-        void disconnect(serverId, session.agentId);
+        await disconnect(serverId, session.agentId);
       }
     }
   }
