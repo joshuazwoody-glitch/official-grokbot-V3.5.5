@@ -18,7 +18,7 @@ trap cleanup EXIT
 docker network create --driver bridge "$NETWORK" >/dev/null
 docker volume create "$VOLUME" >/dev/null
 
-docker run --detach --init \
+docker run --detach \
   --name "$CONTAINER" \
   --network "$NETWORK" \
   --user 10001:10001 \
@@ -41,18 +41,33 @@ case "$PUBLISHED" in
   *) echo "Viewer did not bind to loopback: $PUBLISHED" >&2; exit 1 ;;
 esac
 PORT="${PUBLISHED##*:}"
-READY=0
+PAGE_READY=0
+X_READY=0
+VNC_READY=0
 for _ in $(seq 1 45); do
-  if curl --fail --silent "http://127.0.0.1:$PORT/vnc.html" >/dev/null 2>&1 &&
-     docker exec "$CONTAINER" xdpyinfo -display :99 >/dev/null 2>&1 &&
-     docker top "$CONTAINER" 2>/dev/null | grep -q '[x]11vnc'; then
-    READY=1
+  if curl --fail --silent "http://127.0.0.1:$PORT/vnc.html" >/dev/null 2>&1; then
+    PAGE_READY=1
+  fi
+  if docker exec "$CONTAINER" xdpyinfo -display :99 >/dev/null 2>&1; then
+    X_READY=1
+  fi
+  if docker exec "$CONTAINER" sh -c 'test -s /tmp/x11vnc.pid && kill -0 "$(cat /tmp/x11vnc.pid)" 2>/dev/null'; then
+    VNC_READY=1
+  fi
+  if [ "$PAGE_READY" -eq 1 ] && [ "$X_READY" -eq 1 ] && [ "$VNC_READY" -eq 1 ]; then
     break
   fi
   sleep 2
 done
-if [ "$READY" -ne 1 ]; then
-  echo "Desktop X server, x11vnc, and noVNC page did not all become ready" >&2
+
+if [ "$PAGE_READY" -ne 1 ] || [ "$X_READY" -ne 1 ] || [ "$VNC_READY" -ne 1 ]; then
+  echo "Desktop readiness failed: noVNC_HTTP=$PAGE_READY X11=$X_READY x11vnc_process=$VNC_READY" >&2
+  for FILE in /tmp/xvfb.log /tmp/xfce.log /tmp/x11vnc.log; do
+    echo "--- $FILE ---" >&2
+    docker exec "$CONTAINER" cat "$FILE" 2>&1 || true
+  done
+  echo "--- process list ---" >&2
+  docker top "$CONTAINER" 2>&1 || true
   exit 1
 fi
 

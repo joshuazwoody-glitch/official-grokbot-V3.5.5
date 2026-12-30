@@ -29,5 +29,7 @@ fi
 
 dbus-run-session -- startxfce4 >/tmp/xfce.log 2>&1 &
 x11vnc -display "$DISPLAY" -forever -shared -rfbport 5900 -localhost -nopw -noxdamage -repeat >/tmp/x11vnc.log 2>&1 &
+X11VNC_PID=$!
+echo "$X11VNC_PID" >/tmp/x11vnc.pid
 
 exec websockify --web=/usr/share/novnc/ 0.0.0.0:6080 127.0.0.1:5900
