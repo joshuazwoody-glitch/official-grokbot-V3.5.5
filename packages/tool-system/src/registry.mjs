@@ -309,7 +309,8 @@ export function createToolRegistry(options = {}) {
   function setEnabled(id, version, enabled) {
     const tool = tools.get(keyFor(id, version));
     if (!tool) throw new ToolError('TOOL_NOT_FOUND', 'Tool is not registered');
-    tool.descriptor.enabled = Boolean(enabled);
+    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean');
+    tool.descriptor.enabled = enabled;
   }
 
   function setHealth(id, version, health) {
@@ -369,6 +370,7 @@ export function createToolRegistry(options = {}) {
     let tool;
     let attempts = 0;
     let result;
+    let activeAcquired = false;
 
     try {
       if (!isObject(request)) throw new ToolError('INVALID_REQUEST', 'Tool invocation request must be an object');
@@ -408,6 +410,7 @@ export function createToolRegistry(options = {}) {
       const current = active.get(keyFor(d.id, d.version)) ?? 0;
       if (current >= d.execution.maxConcurrent) throw new ToolError('TOOL_BUSY', 'Tool has reached its concurrency limit');
       active.set(keyFor(d.id, d.version), current + 1);
+      activeAcquired = true;
 
       let data;
       const maxAttempts = d.execution.retryPolicy === 'never' ? 1 : d.execution.maxRetries + 1;
@@ -456,9 +459,9 @@ export function createToolRegistry(options = {}) {
       const finishedAt = new Date().toISOString();
       result = errorResult(base, error, attempts, finishedAt);
     } finally {
-      if (tool) {
+      if (tool && activeAcquired) {
         const key = keyFor(tool.descriptor.id, tool.descriptor.version);
-        if (active.has(key)) active.set(key, Math.max(0, (active.get(key) ?? 1) - 1));
+        active.set(key, Math.max(0, (active.get(key) ?? 1) - 1));
       }
     }
 
