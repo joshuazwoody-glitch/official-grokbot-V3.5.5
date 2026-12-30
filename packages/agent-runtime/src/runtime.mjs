@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -171,6 +171,7 @@ export function createAgentRuntime(options = {}) {
           }
 
           const descriptor = registry.discover(agentId).find((tool) => tool.id === call.name);
+          const callId = typeof call.call_id === 'string' ? call.call_id : randomUUID();
           let callOutput;
           if (!descriptor) {
             callOutput = JSON.stringify({ ok: false, error: { code: 'TOOL_NOT_ASSIGNED', message: 'This tool is not assigned to the current agent. No tool was executed.' } });
@@ -185,7 +186,7 @@ export function createAgentRuntime(options = {}) {
             if (!args || typeof args !== 'object' || Array.isArray(args)) {
               callOutput = JSON.stringify({ ok: false, error: { code: 'INVALID_TOOL_ARGUMENTS', message: 'Tool arguments must be a valid JSON object. No tool was executed.' } });
             } else {
-              const inputDigest = (await import('node:crypto')).createHash('sha256').update(JSON.stringify(args)).digest('hex');
+              const inputDigest = createHash('sha256').update(JSON.stringify(args)).digest('hex');
               await emit({ type: 'tool.started', agentId, taskId, toolId: descriptor.id, inputDigest });
               const result = await registry.invoke({
                 toolId: descriptor.id,
@@ -206,7 +207,7 @@ export function createAgentRuntime(options = {}) {
           }
           await store.appendHistory(agentId, [{
             type: 'function_call_output',
-            call_id: call.call_id ?? randomUUID(),
+            call_id: callId,
             output: callOutput
           }]);
         }
@@ -243,10 +244,11 @@ export function createAgentRuntime(options = {}) {
     if (typeof agentId !== 'string' || !AGENT_ID.test(agentId)) throw new TypeError('Invalid agent ID');
     const previous = queues.get(agentId) ?? Promise.resolve();
     const next = previous.then(() => performTurn(request));
-    queues.set(agentId, next.catch(() => {}));
+    const tail = next.then(() => undefined, () => undefined);
+    queues.set(agentId, tail);
     try { return await next; }
     finally {
-      if (queues.get(agentId) === next) queues.delete(agentId);
+      if (queues.get(agentId) === tail) queues.delete(agentId);
     }
   }
 

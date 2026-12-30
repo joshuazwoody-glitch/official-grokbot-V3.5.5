@@ -89,36 +89,44 @@ export function createFileAgentStore(options = {}) {
     if (Buffer.byteLength(json, 'utf8') > maxRecordBytes) {
       throw new AgentStoreError('STORE_RECORD_TOO_LARGE', 'Agent store record exceeds configured size limit');
     }
-    const key = target;
+    await ensure();
+    await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    const temp = target + '.' + randomUUID() + '.tmp';
+    const handle = await open(temp, 'wx', 0o600);
+    try {
+      await handle.writeFile(json, 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, target);
+    await chmod(target, 0o600);
+  }
+
+  async function serialized(key, work) {
     const previous = queues.get(key) ?? Promise.resolve();
-    const operation = previous.then(async () => {
-      await ensure();
-      await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      const temp = target + '.' + randomUUID() + '.tmp';
-      const handle = await open(temp, 'wx', 0o600);
-      try {
-        await handle.writeFile(json, 'utf8');
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await rename(temp, target);
-      await chmod(target, 0o600);
-    });
+    const operation = previous.then(work);
     queues.set(key, operation.catch(() => {}));
-    await operation;
+    return operation;
+  }
+
+  function containsRedaction(value) {
+    if (value === '[REDACTED]') return true;
+    if (Array.isArray(value)) return value.some(containsRedaction);
+    if (value && typeof value === 'object') return Object.values(value).some(containsRedaction);
+    return false;
   }
 
   async function saveAgentConfig(agentId, config) {
     assertId(agentId, AGENT_ID, 'agent ID');
     if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Agent config must be an object');
     const safe = redactSecrets(config);
-    if (Object.values(safe).some((value) => value === '[REDACTED]')) {
+    if (containsRedaction(safe)) {
       throw new AgentStoreError('SECRET_IN_CONFIG', 'Agent configuration cannot contain credentials; store secret references only');
     }
-    await atomicWrite(agentPath(agentId, 'config'), {
+    await serialized(agentPath(agentId, 'config'), () => atomicWrite(agentPath(agentId, 'config'), {
       agentId, config: safe, updatedAt: new Date().toISOString()
-    });
+    }));
     return safe;
   }
 
@@ -148,11 +156,14 @@ export function createFileAgentStore(options = {}) {
   }
 
   async function appendHistory(agentId, items) {
+    assertId(agentId, AGENT_ID, 'agent ID');
     if (!Array.isArray(items)) throw new TypeError('History append must be an array');
-    const existing = await loadHistory(agentId);
-    const next = pruneOldImages([...existing, ...items]).slice(-maxHistoryMessages);
-    await atomicWrite(agentPath(agentId, 'history'), { items: next, updatedAt: new Date().toISOString() });
-    return next.length;
+    return serialized(agentPath(agentId, 'history'), async () => {
+      const existing = await loadHistory(agentId);
+      const next = pruneOldImages([...existing, ...items]).slice(-maxHistoryMessages);
+      await atomicWrite(agentPath(agentId, 'history'), { items: next, updatedAt: new Date().toISOString() });
+      return next.length;
+    });
   }
 
   async function createTask(task) {
@@ -182,8 +193,7 @@ export function createFileAgentStore(options = {}) {
 
   async function updateTask(agentId, taskId, patch) {
     const target = taskPath(agentId, taskId);
-    const previous = queues.get(target) ?? Promise.resolve();
-    const operation = previous.then(async () => {
+    return serialized(target, async () => {
       const record = await readJson(target);
       if (!record) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
       for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt']) {
@@ -194,8 +204,6 @@ export function createFileAgentStore(options = {}) {
       await atomicWrite(target, record);
       return record;
     });
-    queues.set(target, operation.catch(() => {}));
-    return operation;
   }
 
   async function getTask(agentId, taskId) {
