@@ -14,6 +14,9 @@ Last updated: 2026-12-30.
 - Added a dependency-light universal tool registry package with versioned descriptors, a bounded JSON Schema validator, category metadata, agent assignment/scopes, permission tiers, sensitive-operation approval binding, timeouts, cooperative cancellation, output/input limits, safe retry policies, idempotency keys, concurrency limits, structured errors, audit/result hooks, and reliability percentiles.
 - Added registry and manager acceptance tests.
 - Added a file-backed tool execution store: serialized audit/result JSONL writes, task-linked result queries, default sensitive-key redaction, large result artifacts, SHA-256 integrity checks, and agent-scoped artifact access.
+- Added the actual Responses API agent loop, persistent agent/task/history store, runtime composition, and authenticated loopback runtime host. Model calls are translated to provider-safe function names and executed only through the central registry.
+- Added a registry-bound MCP supervisor bridge, so MCP tool execution requires a registry-issued authorization proof and sensitive MCP calls pause for human approval.
+- Added per-desktop Chromium CDP on host loopback and Playwright tools for tab listing, DOM inspection, screenshots, administrator-allowlisted navigation, unique accessible-locator clicks and field fills. Mutating browser actions require approval and return fresh DOM/screenshot evidence.
 
 ## Verified in GitHub Actions
 
@@ -33,7 +36,7 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 - Full database-backed tool catalog, SQLite transaction model, multi-process coordination, log rotation/retention, marketplace, and dashboard Tools/MCP screens. The current JSONL store is a single-process local adapter.
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
-- Playwright browser service, safe isolated terminal execution, clipboard/window tools, richer desktop automation.
+- Safe isolated terminal execution, scoped filesystem tools, clipboard/window tools, dashboard UI and Windows packaging. Playwright is implemented; full CI verification of the browser adapter and CDP smoke is still pending.
 - Model-connected agent tool-planning loop, Quinn/Bob task DAG, provider routing, durable agent memory, and Windows packaging/updater.
 
 ## Verification rule
