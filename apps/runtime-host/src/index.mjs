@@ -183,6 +183,17 @@ export function createRuntimeHost(options = {}) {
         return sendJson(response, 200, { tools: system.discoverTools(toolsParams[0]) });
       }
 
+      if (request.method === 'POST' && toolsParams) {
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['toolId', 'scopes', 'maxPermissionLevel']);
+        return sendJson(response, 200, { assignment: await system.assignTool(toolsParams[0], body) });
+      }
+      const revokeToolParams = routeParams(url.pathname, /^\\/agents\\/([^/]+)\\/tools\\/([^/]+)$/);
+      if (request.method === 'DELETE' && revokeToolParams) {
+        const revoked = await system.revokeTool(revokeToolParams[0], revokeToolParams[1]);
+        return sendJson(response, 200, { ok: true, revoked });
+      }
+
       const desktopParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/desktop$/);
       if (request.method === 'POST' && desktopParams) {
         const desktop = await system.ensureDesktop(desktopParams[0]);

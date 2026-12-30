@@ -185,6 +185,16 @@ export function createGrokBotSystem(options = {}) {
     assertAgentId(agentId);
     const config = await agentStore.getAgentConfig(agentId);
     if (!config) throw new Error('Agent is not registered');
+    if (toolId === 'desktop.screenshot') {
+      throw new Error('The baseline desktop screenshot tool is required by the current computer-use runtime');
+    }
+    const desktopControlIds = ['desktop.click', 'desktop.type', 'desktop.key'];
+    if (desktopControlIds.includes(toolId)) {
+      const assignments = (config.toolAssignments ?? []).filter((item) => !desktopControlIds.includes(item.toolId));
+      await agentStore.saveAgentConfig(agentId, { ...config, allowDesktopControl: false, toolAssignments: assignments });
+      for (const id of desktopControlIds) registry.revokeAgentTool(agentId, id);
+      return true;
+    }
     const assignments = (config.toolAssignments ?? []).filter((item) => item.toolId !== toolId);
     await agentStore.saveAgentConfig(agentId, { ...config, toolAssignments: assignments });
     return registry.revokeAgentTool(agentId, toolId);
