@@ -63,7 +63,7 @@ def parent_and_name(root_fd, value):
     return parent, names[-1]
 
 def search_files(root_fd, path, query):
-    if not isinstance(query, str) or not (1 <= len(query) <= 256) or "\\x00" in query:
+    if not isinstance(query, str) or not (1 <= len(query) <= 256) or chr(0) in query:
         fail("Search query must contain 1-256 characters")
     names = parts(path, allow_dot=True)
     needle = query.casefold()
@@ -79,14 +79,17 @@ def search_files(root_fd, path, query):
             continue
         try:
             try:
-                children = sorted(os.listdir(directory_fd))
+                all_children = os.listdir(directory_fd)
+                children = sorted(all_children[:MAX_ITEMS])
+                if len(all_children) > MAX_ITEMS:
+                    truncated = True
             except OSError:
                 continue
             for name in children:
                 if scanned >= MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
                     truncated = True
                     break
-                if name in (".", "..") or "\\\\" in name:
+                if name in (".", "..") or chr(92) in name:
                     continue
                 try:
                     meta = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
@@ -151,20 +154,21 @@ def run(req):
     path = req.get("path", ".")
     root_fd = open_root()
     try:
-            if op == "search":
+        if op == "search":
             return search_files(root_fd, path, req.get("query"))
-    if op == "list":
+        if op == "list":
             names = parts(path, allow_dot=True)
             fd = open_dir(root_fd, names)
             try:
                 result = []
-                for name in sorted(os.listdir(fd))[:MAX_ITEMS]:
+                names = sorted(os.listdir(fd))
+                for name in names[:MAX_ITEMS]:
                     meta = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if stat.S_ISLNK(meta.st_mode):
                         continue
                     kind = "directory" if stat.S_ISDIR(meta.st_mode) else "file" if stat.S_ISREG(meta.st_mode) else "other"
                     result.append({"name": name, "type": kind, "size": meta.st_size})
-                return {"ok": True, "path": path, "entries": result, "truncated": len(os.listdir(fd)) > MAX_ITEMS}
+                return {"ok": True, "path": path, "entries": result, "truncated": len(names) > MAX_ITEMS}
             finally:
                 os.close(fd)
         parent, name = parent_and_name(root_fd, path)

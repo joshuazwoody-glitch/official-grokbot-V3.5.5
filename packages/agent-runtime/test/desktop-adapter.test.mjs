@@ -73,7 +73,7 @@ test('desktop click is followed by a screenshot for action verification', async 
   adapter.assignAgent('agent-a', { allowDesktopControl: true });
   const result = await registry.invoke({
     toolId: 'desktop.click', version: '1.0.0', agentId: 'agent-a', taskId: 'task-2',
-    input: { x: 10, y: 20, button: 1 }
+    input: toolId === 'desktop.double-click' ? { x: 10, y: 20, button: 1 } : { x: 10, y: 20 }
   });
   assert.equal(result.ok, true);
   assert.equal(result.data.screenshotCaptured, true);
