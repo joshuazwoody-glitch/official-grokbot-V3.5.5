@@ -111,6 +111,18 @@ export function createGrokBotSystem(options = {}) {
       toolAssignments,
       metadata: config.metadata ?? previousConfig?.metadata ?? {}
     });
+    const nextAssignments = new Map(safeConfig.toolAssignments.map((item) => [item.toolId, item]));
+    for (const previous of previousConfig?.toolAssignments ?? []) {
+      const next = nextAssignments.get(previous.toolId);
+      if (!next || JSON.stringify(next) !== JSON.stringify(previous)) {
+        registry.revokeAgentTool(agentId, previous.toolId);
+      }
+    }
+    if (previousConfig?.allowDesktopControl === true && safeConfig.allowDesktopControl !== true) {
+      for (const toolId of ['desktop.click', 'desktop.type', 'desktop.key']) {
+        registry.revokeAgentTool(agentId, toolId);
+      }
+    }
     const desktopTools = desktopAdapter.assignAgent(agentId, {
       allowDesktopControl: safeConfig.allowDesktopControl
     });
@@ -167,6 +179,15 @@ export function createGrokBotSystem(options = {}) {
       scopes: next.scopes,
       maxPermissionLevel: next.maxPermissionLevel
     });
+  }
+
+  async function revokeTool(agentId, toolId) {
+    assertAgentId(agentId);
+    const config = await agentStore.getAgentConfig(agentId);
+    if (!config) throw new Error('Agent is not registered');
+    const assignments = (config.toolAssignments ?? []).filter((item) => item.toolId !== toolId);
+    await agentStore.saveAgentConfig(agentId, { ...config, toolAssignments: assignments });
+    return registry.revokeAgentTool(agentId, toolId);
   }
 
   let initializePromise;
@@ -250,6 +271,7 @@ export function createGrokBotSystem(options = {}) {
   return {
     registerAgent,
     assignTool,
+    revokeTool,
     initialize,
     runTurn,
     connectMcpServer,

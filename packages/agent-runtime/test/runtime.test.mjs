@@ -62,8 +62,9 @@ test('agent loop discovers assigned registry tools, executes calls, and feeds re
     respond: async (request) => {
       requests.push(request);
       if (requests.length === 1) {
-        assert.deepEqual(request.tools.map((tool) => tool.name), ['core.echo']);
-        return { output: [{ type: 'function_call', call_id: 'call-1', name: 'core.echo', arguments: '{"message":"hello"}' }] };
+        assert.equal(request.tools.length, 1);
+        assert.match(request.tools[0].name, /^grokbot_[A-Za-z0-9_-]+$/);
+        return { output: [{ type: 'function_call', call_id: 'call-1', name: request.tools[0].name, arguments: '{"message":"hello"}' }] };
       }
       assert.ok(request.input.some((item) => item.type === 'function_call_output' &&
         item.call_id === 'call-1' && String(item.output).includes('HELLO')));
@@ -110,7 +111,7 @@ test('agent loop passes a fresh desktop screenshot to the next model request', a
     respond: async (request) => {
       requests.push(request);
       if (requests.length === 1) {
-        return { output: [{ type: 'function_call', call_id: 'shot-1', name: 'desktop.screenshot', arguments: '{}' }] };
+        return { output: [{ type: 'function_call', call_id: 'shot-1', name: request.tools[0].name, arguments: '{}' }] };
       }
       const toolOutput = request.input.find((item) => item.type === 'function_call_output');
       assert.ok(Array.isArray(toolOutput.output));
@@ -157,8 +158,6 @@ test('tool authorization denial is returned to the model and the executor never 
 
 test('unassigned function calls are never passed to registry execution', async (t) => {
   const { store, registry } = await setup(t);
-  registry.register({ descriptor: echoDescriptor, execute: async (input) => ({ message: input.message }) });
-  registry.setAgentPolicy('agent-a', { toolIds: ['core.echo'], scopes: ['echo:read'], maxPermissionLevel: 'read-only' });
   let callCount = 0;
   const model = {
     respond: async (request) => {

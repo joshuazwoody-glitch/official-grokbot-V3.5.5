@@ -327,3 +327,32 @@ test('tool categories default to custom and reliability reports latency percenti
   assert.equal(typeof metrics.p50DurationMs, 'number');
   assert.equal(typeof metrics.p95DurationMs, 'number');
 });
+
+test('tool grants can be replaced and revoked without leaving elevated permissions active', async () => {
+  const registry = createToolRegistry();
+  const read = { ...echoDescriptor, id: 'core.read' };
+  const admin = {
+    ...echoDescriptor,
+    id: 'admin.erase',
+    permissions: { level: 'sensitive-operation', scopes: ['records:erase'] },
+    security: { classification: 'sensitive', requiresApproval: false, redactFields: [] }
+  };
+  registry.register({ descriptor: read, execute: async (input) => ({ message: input.message }) });
+  registry.register({ descriptor: admin, execute: async (input) => ({ message: input.message }) });
+  registry.assignAgentTool('agent-a', 'core.read', { scopes: ['task:read'], maxPermissionLevel: 'read-only' });
+  registry.assignAgentTool('agent-a', 'admin.erase', { scopes: ['records:erase'], maxPermissionLevel: 'administrative-operation' });
+  assert.equal(registry.discover('agent-a').length, 2);
+
+  registry.assignAgentTool('agent-a', 'admin.erase', { scopes: ['records:erase'], maxPermissionLevel: 'read-only' });
+  assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id), ['core.read']);
+  const denied = await registry.invoke({
+    toolId: 'admin.erase', version: '1.0.0', agentId: 'agent-a', input: { message: 'x' }
+  });
+  assert.equal(denied.error.code, 'PERMISSION_DENIED');
+
+  registry.revokeAgentTool('agent-a', 'admin.erase');
+  const noGrant = await registry.invoke({
+    toolId: 'admin.erase', version: '1.0.0', agentId: 'agent-a', input: { message: 'x' }
+  });
+  assert.equal(noGrant.error.code, 'TOOL_UNAUTHORIZED');
+});

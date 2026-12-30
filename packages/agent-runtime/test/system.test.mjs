@@ -311,3 +311,23 @@ test('restores persisted MCP server config and its assigned tools on restart', a
   assert.ok(second.discoverTools('agent-system').some((tool) => tool.name.includes('read_status')));
   assert.equal(second.mcpHealth('records-server', 'agent-system').status, 'connected');
 });
+
+test('disabling desktop control revokes previously granted click/type/key tools', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-revoke-'));
+  const desktop = await fakeDesktopManager(t);
+  const system = createGrokBotSystem({
+    dataDir,
+    desktopManagerUrl: desktop.url,
+    desktopManagerToken: TOKEN,
+    model: { respond: async () => ({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] }) }
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  await system.registerAgent('agent-system', { allowDesktopControl: true });
+  assert.ok(system.discoverTools('agent-system').some((tool) => tool.id === 'desktop.click'));
+  await system.registerAgent('agent-system', { allowDesktopControl: false });
+  const tools = system.discoverTools('agent-system').map((tool) => tool.id);
+  assert.deepEqual(tools, ['desktop.screenshot']);
+});

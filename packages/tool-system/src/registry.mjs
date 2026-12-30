@@ -294,6 +294,22 @@ export function createToolRegistry(options = {}) {
     return structuredClone(descriptor);
   }
 
+  function rebuildPolicy(policy) {
+    const toolIds = new Set(policy.baseToolIds);
+    const scopes = new Set(policy.baseScopes);
+    let maxPermissionLevel = policy.baseMaxPermissionLevel;
+    for (const [toolId, grant] of policy.grants) {
+      toolIds.add(toolId);
+      for (const scope of grant.scopes) scopes.add(scope);
+      if (PERMISSION_LEVELS[grant.maxPermissionLevel] > PERMISSION_LEVELS[maxPermissionLevel]) {
+        maxPermissionLevel = grant.maxPermissionLevel;
+      }
+    }
+    policy.toolIds = toolIds;
+    policy.scopes = scopes;
+    policy.maxPermissionLevel = maxPermissionLevel;
+  }
+
   function setAgentPolicy(agentId, policy) {
     if (typeof agentId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(agentId)) {
       throw new TypeError('Invalid agent ID');
@@ -302,17 +318,24 @@ export function createToolRegistry(options = {}) {
       throw new TypeError('Agent policy requires explicit toolIds and scopes arrays');
     }
     const maxPermissionLevel = policy.maxPermissionLevel ?? 'read-only';
-    if (!Object.prototype.hasOwnProperty.call(PERMISSION_LEVELS, maxPermissionLevel)) {
+    if (!Object.hasOwn(PERMISSION_LEVELS, maxPermissionLevel)) {
       throw new TypeError('Unknown maximum permission level');
     }
     if (policy.toolIds.some((x) => typeof x !== 'string') || policy.scopes.some((x) => typeof x !== 'string')) {
       throw new TypeError('Agent policy IDs and scopes must be strings');
     }
-    agentPolicies.set(agentId, {
-      toolIds: new Set(policy.toolIds),
-      scopes: new Set(policy.scopes),
+    const next = {
+      baseToolIds: new Set(policy.toolIds),
+      baseScopes: new Set(policy.scopes),
+      baseMaxPermissionLevel: maxPermissionLevel,
+      grants: new Map(),
+      deniedTools: new Set(),
+      toolIds: new Set(),
+      scopes: new Set(),
       maxPermissionLevel
-    });
+    };
+    rebuildPolicy(next);
+    agentPolicies.set(agentId, next);
   }
 
   function assignAgentTool(agentId, toolId, options = {}) {
@@ -328,20 +351,32 @@ export function createToolRegistry(options = {}) {
     if (!Object.hasOwn(PERMISSION_LEVELS, maxPermissionLevel)) throw new TypeError('Unknown maximum permission level');
     let policy = agentPolicies.get(agentId);
     if (!policy) {
-      policy = { toolIds: new Set(), scopes: new Set(), maxPermissionLevel };
+      policy = {
+        baseToolIds: new Set(), baseScopes: new Set(), baseMaxPermissionLevel: 'read-only',
+        grants: new Map(), deniedTools: new Set(), toolIds: new Set(), scopes: new Set(),
+        maxPermissionLevel: 'read-only'
+      };
       agentPolicies.set(agentId, policy);
     }
-    policy.toolIds.add(toolId);
-    for (const scope of scopes) policy.scopes.add(scope);
-    if (PERMISSION_LEVELS[maxPermissionLevel] > PERMISSION_LEVELS[policy.maxPermissionLevel]) {
-      policy.maxPermissionLevel = maxPermissionLevel;
-    }
+    policy.deniedTools.delete(toolId);
+    policy.grants.set(toolId, { scopes: new Set(scopes), maxPermissionLevel });
+    rebuildPolicy(policy);
     return {
       agentId,
       toolIds: [...policy.toolIds],
       scopes: [...policy.scopes],
       maxPermissionLevel: policy.maxPermissionLevel
     };
+  }
+
+  function revokeAgentTool(agentId, toolId) {
+    const policy = agentPolicies.get(agentId);
+    if (!policy) return false;
+    policy.grants.delete(toolId);
+    policy.baseToolIds.delete(toolId);
+    policy.deniedTools.add(toolId);
+    rebuildPolicy(policy);
+    return true;
   }
 
   function verifyAuthorizationContext(context, expected = {}) {
@@ -365,17 +400,32 @@ export function createToolRegistry(options = {}) {
     tool.descriptor.health = health;
   }
 
+  function assignmentFor(policy, descriptor, key) {
+    if (policy.deniedTools.has(descriptor.id) || policy.deniedTools.has(key)) return null;
+    const grant = policy.grants.get(descriptor.id) ?? policy.grants.get(key);
+    const baseAssigned = policy.baseToolIds.has('*') ||
+      policy.baseToolIds.has(descriptor.id) || policy.baseToolIds.has(key);
+    if (!grant && !baseAssigned) return null;
+    const scopes = new Set(policy.baseScopes);
+    if (grant) for (const scope of grant.scopes) scopes.add(scope);
+    return {
+      maxPermissionLevel: grant?.maxPermissionLevel ?? policy.baseMaxPermissionLevel,
+      scopes
+    };
+  }
+
   function discover(agentId) {
     const policy = agentPolicies.get(agentId);
     if (!policy) return [];
     const found = [];
     for (const [key, tool] of tools) {
       const d = tool.descriptor;
-      const assigned = policy.toolIds.has('*') || policy.toolIds.has(d.id) || policy.toolIds.has(key);
+      const assignment = assignmentFor(policy, d, key);
       const supported = d.supportedAgents.includes('*') || d.supportedAgents.includes(agentId);
-      const enoughPermission = PERMISSION_LEVELS[d.permissions.level] <= PERMISSION_LEVELS[policy.maxPermissionLevel];
-      const scopes = d.permissions.scopes.every((scope) => policy.scopes.has(scope));
-      if (assigned && supported && enoughPermission && scopes && d.enabled && d.health !== 'unhealthy') {
+      const enoughPermission = assignment &&
+        PERMISSION_LEVELS[d.permissions.level] <= PERMISSION_LEVELS[assignment.maxPermissionLevel];
+      const scopes = assignment && d.permissions.scopes.every((scope) => assignment.scopes.has(scope));
+      if (assignment && supported && enoughPermission && scopes && d.enabled && d.health !== 'unhealthy') {
         found.push({ ...structuredClone(d), reliability: structuredClone(metrics.get(key)) });
       }
     }
@@ -386,16 +436,15 @@ export function createToolRegistry(options = {}) {
     const policy = agentPolicies.get(agentId);
     const key = keyFor(descriptor.id, descriptor.version);
     if (!policy) throw new ToolError('TOOL_UNAUTHORIZED', 'Agent has no tool policy');
-    if (!policy.toolIds.has('*') && !policy.toolIds.has(descriptor.id) && !policy.toolIds.has(key)) {
-      throw new ToolError('TOOL_UNAUTHORIZED', 'Tool is not assigned to this agent');
-    }
+    const assignment = assignmentFor(policy, descriptor, key);
+    if (!assignment) throw new ToolError('TOOL_UNAUTHORIZED', 'Tool is not assigned to this agent');
     if (!descriptor.supportedAgents.includes('*') && !descriptor.supportedAgents.includes(agentId)) {
       throw new ToolError('TOOL_UNAUTHORIZED', 'Tool does not support this agent');
     }
-    if (PERMISSION_LEVELS[descriptor.permissions.level] > PERMISSION_LEVELS[policy.maxPermissionLevel]) {
+    if (PERMISSION_LEVELS[descriptor.permissions.level] > PERMISSION_LEVELS[assignment.maxPermissionLevel]) {
       throw new ToolError('PERMISSION_DENIED', 'Agent permission level is too low for this tool');
     }
-    const missing = descriptor.permissions.scopes.filter((scope) => !policy.scopes.has(scope));
+    const missing = descriptor.permissions.scopes.filter((scope) => !assignment.scopes.has(scope));
     if (missing.length) throw new ToolError('PERMISSION_DENIED', 'Missing required tool scopes: ' + missing.join(', '));
   }
 
@@ -601,6 +650,7 @@ export function createToolRegistry(options = {}) {
     register,
     setAgentPolicy,
     assignAgentTool,
+    revokeAgentTool,
     verifyAuthorizationContext,
     setEnabled,
     setHealth,

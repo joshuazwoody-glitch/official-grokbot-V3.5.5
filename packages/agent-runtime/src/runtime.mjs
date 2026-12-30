@@ -19,10 +19,17 @@ function extractText(output) {
   return chunks.join('\n').trim();
 }
 
-function toolSchemas(registry, agentId) {
-  return registry.discover(agentId).map((descriptor) => ({
+export function modelFunctionName(toolId) {
+  if (typeof toolId !== 'string' || !toolId) throw new TypeError('Tool ID is required');
+  const slug = toolId.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 44) || 'tool';
+  const suffix = createHash('sha256').update(toolId).digest('hex').slice(0, 10);
+  return 'grokbot_' + slug + '_' + suffix;
+}
+
+function toolSchemas(descriptors) {
+  return descriptors.map((descriptor) => ({
     type: 'function',
-    name: descriptor.id,
+    name: modelFunctionName(descriptor.id),
     description: descriptor.description,
     parameters: descriptor.inputSchema
   }));
@@ -130,10 +137,11 @@ export function createAgentRuntime(options = {}) {
         const configuredPrompt = typeof buildSystemPrompt === 'function'
           ? await buildSystemPrompt({ agentId, taskId, request })
           : buildSystemPrompt;
-        const tools = toolSchemas(registry, agentId);
-        if (tools.length === 0) {
-          throw new Error('Agent has no assigned tools. Assign tools before starting an autonomous turn.');
-        }
+        const availableTools = registry.discover(agentId);
+        const descriptorByModelName = new Map(
+          availableTools.map((descriptor) => [modelFunctionName(descriptor.id), descriptor])
+        );
+        const tools = toolSchemas(availableTools);
         const response = await model.respond({
           agentId,
           taskId,
@@ -170,7 +178,7 @@ export function createAgentRuntime(options = {}) {
             break;
           }
 
-          const descriptor = registry.discover(agentId).find((tool) => tool.id === call.name);
+          const descriptor = descriptorByModelName.get(call.name);
           const callId = typeof call.call_id === 'string' ? call.call_id : randomUUID();
           let callOutput;
           if (!descriptor) {
