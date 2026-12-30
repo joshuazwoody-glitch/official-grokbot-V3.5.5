@@ -145,3 +145,32 @@ test('run arguments enforce the container boundary and do not expose caller moun
   assert.ok(!args.some((arg) => arg.includes('/home/') || arg.includes('docker.sock')));
   assert.ok(args.includes('grokbot-desktop:dev'));
 });
+
+test('enforces exact CORS origins and supports authenticated dashboard preflight', async (t) => {
+  const allowedOrigin = 'http://127.0.0.1:5173';
+  const { request } = await withServer(t, { allowedOrigins: [allowedOrigin] });
+  const denied = await request('/desktops', { headers: { origin: 'https://untrusted.example' } });
+  assert.equal(denied.status, 403);
+
+  const preflight = await request('/desktops', {
+    method: 'OPTIONS',
+    headers: {
+      origin: allowedOrigin,
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'authorization,content-type'
+    }
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), allowedOrigin);
+  assert.equal(preflight.headers.get('access-control-allow-credentials'), null);
+});
+
+test('rejects oversized JSON bodies', async (t) => {
+  const { request } = await withServer(t);
+  const response = await request('/desktops', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify({ agentId: 'agent-large', padding: 'x'.repeat(20_000) })
+  });
+  assert.equal(response.status, 400);
+});
