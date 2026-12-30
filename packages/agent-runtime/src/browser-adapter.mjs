@@ -257,8 +257,10 @@ export function createPlaywrightBrowserAdapter(options = {}) {
       let websocket;
       try { websocket = new URL(discovery.webSocketDebuggerUrl); }
       catch { throw new Error('Chromium returned an invalid DevTools WebSocket URL'); }
+      const websocketPath = websocket.pathname.split('/');
       if (websocket.protocol !== 'ws:' ||
-          !/^\\/devtools\\/browser\\/[A-Za-z0-9-]+$/.test(websocket.pathname) ||
+          websocketPath.length !== 4 || websocketPath[1] !== 'devtools' ||
+          websocketPath[2] !== 'browser' || !/^[A-Za-z0-9-]+$/.test(websocketPath[3]) ||
           websocket.username || websocket.password || websocket.search || websocket.hash) {
         throw new Error('Chromium returned an unsafe DevTools WebSocket endpoint');
       }

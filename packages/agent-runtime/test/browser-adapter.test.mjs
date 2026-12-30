@@ -68,17 +68,17 @@ function createFakePlaywright() {
 }
 
 function fakeFetch() {
-  return async (url, init) => {
+  return async (url, init = {}) => {
+    if (String(url).endsWith('/json/version')) {
+      return new Response(JSON.stringify({
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/test-browser-id'
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
     assert.equal(init.headers.authorization, 'Bearer ' + TOKEN);
     assert.equal(init.headers['x-grokbot-agent'], 'agent-a');
     if (String(url).endsWith('/desktops')) {
       return new Response(JSON.stringify({
         desktops: [{ id: '10000000-0000-4000-8000-000000000001', agentId: 'agent-a', status: 'running', browserPort: 26001 }]
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }
-    if (String(url).endsWith('/json/version')) {
-      return new Response(JSON.stringify({
-        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/test-browser-id'
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
