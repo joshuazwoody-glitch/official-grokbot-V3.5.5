@@ -135,7 +135,7 @@ export function createRuntimeHost(options = {}) {
         return sendJson(response, 201, await system.registerAgent(body.agentId, body.config ?? {}));
       }
 
-      const agentConfigParams = routeParams(url.pathname, /^\\/agents\\/([^/]+)$/);
+      const agentConfigParams = routeParams(url.pathname, /^\/agents\/([^/]+)$/);
       if (request.method === 'GET' && agentConfigParams) {
         const config = await system.getAgentConfig(agentConfigParams[0]);
         if (!config) fail(404, 'Agent not found');
@@ -153,13 +153,13 @@ export function createRuntimeHost(options = {}) {
         const connected = await system.connectMcpServer(body);
         return sendJson(response, 201, connected);
       }
-      const removeMcpParams = routeParams(url.pathname, /^\\/mcp\\/servers\\/([^/]+)$/);
+      const removeMcpParams = routeParams(url.pathname, /^\/mcp\/servers\/([^/]+)$/);
       if (request.method === 'DELETE' && removeMcpParams) {
         const removed = await system.removeMcpServer(removeMcpParams[0]);
         if (!removed) fail(404, 'MCP server not found');
         return sendJson(response, 200, { ok: true, removed: true });
       }
-      const reconnectMcpParams = routeParams(url.pathname, /^\\/mcp\\/servers\\/([^/]+)\\/agents\\/([^/]+)\\/reconnect$/);
+      const reconnectMcpParams = routeParams(url.pathname, /^\/mcp\/servers\/([^/]+)\/agents\/([^/]+)\/reconnect$/);
       if (request.method === 'POST' && reconnectMcpParams) {
         const result = await system.reconnectMcpServer(reconnectMcpParams[0], reconnectMcpParams[1]);
         return sendJson(response, 200, { connection: result });
@@ -188,7 +188,7 @@ export function createRuntimeHost(options = {}) {
         requireOnlyKeys(body, ['toolId', 'scopes', 'maxPermissionLevel']);
         return sendJson(response, 200, { assignment: await system.assignTool(toolsParams[0], body) });
       }
-      const revokeToolParams = routeParams(url.pathname, /^\\/agents\\/([^/]+)\\/tools\\/([^/]+)$/);
+      const revokeToolParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/tools\/([^/]+)$/);
       if (request.method === 'DELETE' && revokeToolParams) {
         const revoked = await system.revokeTool(revokeToolParams[0], revokeToolParams[1]);
         return sendJson(response, 200, { ok: true, revoked });
