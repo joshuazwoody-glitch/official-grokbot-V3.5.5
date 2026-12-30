@@ -52,12 +52,12 @@ test('composes agent loop, registry, desktop adapter, task store and artifact/au
     respond: async (request) => {
       requests.push(request);
       if (requests.length === 1) {
-        assert.ok(request.tools.some((tool) => tool.name === 'desktop.screenshot'));
+        assert.ok(request.tools.some((tool) => tool.name.startsWith('grokbot_desktop_screenshot_')));
         return {
           output: [{
             type: 'function_call',
             call_id: 'screenshot-call',
-            name: 'desktop.screenshot',
+            name: request.tools.find((tool) => tool.name.startsWith('grokbot_desktop_screenshot_')).name,
             arguments: '{}'
           }]
         };
@@ -184,7 +184,7 @@ test('MCP execution is composed through the registry and sensitive calls wait fo
             output: [{
               type: 'function_call',
               call_id: 'mcp-erase-1',
-              name: request.tools.find((tool) => tool.name.startsWith('mcp.')).name,
+              name: request.tools.find((tool) => tool.name.startsWith('grokbot_mcp_')).name,
               arguments: '{"recordId":"record-42"}'
             }]
           }

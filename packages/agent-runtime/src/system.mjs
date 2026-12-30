@@ -244,6 +244,15 @@ export function createGrokBotSystem(options = {}) {
   }
 
   async function removeMcpServer(serverId) {
+    const config = await agentStore.getMcpServerConfig(serverId);
+    if (!config) return false;
+    for (const agentId of Object.keys(config.agentAccess ?? {})) {
+      const prefix = 'mcp.' + serverId + '.';
+      for (const tool of registry.discover(agentId).filter((item) => item.id.startsWith(prefix))) {
+        registry.revokeAgentTool(agentId, tool.id);
+        registry.setEnabled(tool.id, tool.version, false);
+      }
+    }
     await supervisor.removeServer(serverId);
     return agentStore.deleteMcpServerConfig(serverId);
   }

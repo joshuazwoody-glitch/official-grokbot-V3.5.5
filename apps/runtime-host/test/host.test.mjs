@@ -16,6 +16,10 @@ function fakeSystem() {
       return value;
     },
     discoverTools: (agentId) => [{ id: 'desktop.screenshot', version: '1.0.0', name: 'Screenshot', permissions: { level: 'read-only' } }],
+    assignTool: async (agentId, assignment) => ({ agentId, ...assignment }),
+    revokeTool: async (agentId, toolId) => ({ agentId, toolId }),
+    reconnectMcpServer: async (serverId, agentId) => ({ serverId, agentId, status: 'connected' }),
+    removeMcpServer: async (serverId) => serverId === 'records-server',
     runTurn: async (request) => ({ ok: true, status: 'completed', output: 'done', ...request }),
     listTasks: async () => [],
     getTask: async () => null,
@@ -109,4 +113,36 @@ test('approval endpoint rejects invalid decisions and resolves valid decisions',
     method: 'POST', headers, body: JSON.stringify({ decision: 'approve' })
   });
   assert.equal(valid.status, 200);
+});
+
+test('agent tool grant and revoke routes call the central system assignment API', async (t) => {
+  const { baseUrl, system } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const grant = await fetch(baseUrl + '/agents/agent-a/tools', {
+    method: 'POST', headers,
+    body: JSON.stringify({ toolId: 'custom.notes.search', scopes: ['notes:read'], maxPermissionLevel: 'read-only' })
+  });
+  assert.equal(grant.status, 200);
+  assert.equal((await grant.json()).assignment.toolId, 'custom.notes.search');
+
+  const revoked = await fetch(baseUrl + '/agents/agent-a/tools/custom.notes.search', {
+    method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN }
+  });
+  assert.equal(revoked.status, 200);
+  assert.equal(system.agents.length, 0);
+});
+
+test('MCP reconnect and removal routes call system lifecycle methods', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN };
+  const reconnect = await fetch(baseUrl + '/mcp/servers/records-server/agents/agent-a/reconnect', {
+    method: 'POST', headers
+  });
+  assert.equal(reconnect.status, 200);
+  assert.equal((await reconnect.json()).connection.status, 'connected');
+
+  const removed = await fetch(baseUrl + '/mcp/servers/records-server', {
+    method: 'DELETE', headers
+  });
+  assert.equal(removed.status, 200);
 });

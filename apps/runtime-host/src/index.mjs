@@ -134,6 +134,17 @@ export function createRuntimeHost(options = {}) {
         if (typeof body.agentId !== 'string') fail(400, 'agentId is required');
         return sendJson(response, 201, await system.registerAgent(body.agentId, body.config ?? {}));
       }
+
+      const agentConfigParams = routeParams(url.pathname, /^\\/agents\\/([^/]+)$/);
+      if (request.method === 'GET' && agentConfigParams) {
+        const config = await system.getAgentConfig(agentConfigParams[0]);
+        if (!config) fail(404, 'Agent not found');
+        return sendJson(response, 200, { agentId: agentConfigParams[0], config });
+      }
+      if (request.method === 'PUT' && agentConfigParams) {
+        const body = await readJson(request);
+        return sendJson(response, 200, await system.registerAgent(agentConfigParams[0], body));
+      }
       if (request.method === 'GET' && url.pathname === '/mcp/servers') {
         return sendJson(response, 200, { servers: system.listMcpServers() });
       }
@@ -141,6 +152,17 @@ export function createRuntimeHost(options = {}) {
         const body = await readJson(request);
         const connected = await system.connectMcpServer(body);
         return sendJson(response, 201, connected);
+      }
+      const removeMcpParams = routeParams(url.pathname, /^\\/mcp\\/servers\\/([^/]+)$/);
+      if (request.method === 'DELETE' && removeMcpParams) {
+        const removed = await system.removeMcpServer(removeMcpParams[0]);
+        if (!removed) fail(404, 'MCP server not found');
+        return sendJson(response, 200, { ok: true, removed: true });
+      }
+      const reconnectMcpParams = routeParams(url.pathname, /^\\/mcp\\/servers\\/([^/]+)\\/agents\\/([^/]+)\\/reconnect$/);
+      if (request.method === 'POST' && reconnectMcpParams) {
+        const result = await system.reconnectMcpServer(reconnectMcpParams[0], reconnectMcpParams[1]);
+        return sendJson(response, 200, { connection: result });
       }
       if (request.method === 'GET' && url.pathname === '/approvals') {
         return sendJson(response, 200, { approvals: system.listApprovals() });
