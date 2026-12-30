@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates dbus-x11 chromium fonts-liberation imagemagick xdotool \
+      ca-certificates dbus-x11 chromium fonts-liberation python3 imagemagick xdotool \
       novnc websockify x11vnc xvfb x11-utils \
       xfce4 xfce4-terminal xfce4-session \
       tini \
@@ -16,7 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown -R 10001:10001 /home/grokbot /tmp/.X11-unix
 
 COPY start-desktop.sh /usr/local/bin/start-desktop
-RUN chmod 0755 /usr/local/bin/start-desktop
+COPY grokbot-fs.py /usr/local/bin/grokbot-fs
+RUN chmod 0755 /usr/local/bin/start-desktop /usr/local/bin/grokbot-fs
 
 USER 10001:10001
 EXPOSE 6080 9222

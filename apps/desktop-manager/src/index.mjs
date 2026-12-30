@@ -63,6 +63,57 @@ export async function runDockerBinary(args, timeoutMs = 15_000) {
   }
 }
 
+export async function runDockerJson(container, payload, timeoutMs = 15_000) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn('docker', ['container', 'exec', '-i', container, '/usr/local/bin/grokbot-fs'], {
+    windowsHide: true,
+    shell: false,
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  const stdout = [];
+  const stderr = [];
+  let outBytes = 0;
+  let errBytes = 0;
+  let settled = false;
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error('Filesystem operation timed out'));
+    }, timeoutMs);
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    child.on('error', (error) => finish(error));
+    child.stdout.on('data', (chunk) => {
+      outBytes += chunk.length;
+      if (outBytes > 1024 * 1024) {
+        child.kill();
+        finish(new Error('Filesystem response exceeded 1 MiB'));
+      } else stdout.push(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      errBytes += chunk.length;
+      if (errBytes <= 16 * 1024) stderr.push(chunk);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      const output = Buffer.concat(stdout).toString('utf8');
+      let parsed;
+      try { parsed = JSON.parse(output); }
+      catch { return finish(new Error('Filesystem helper returned invalid JSON: ' + Buffer.concat(stderr).toString('utf8').slice(0, 500))); }
+      if (code !== 0 || parsed.ok !== true) {
+        return finish(new Error(String(parsed.error ?? Buffer.concat(stderr).toString('utf8') ?? 'Filesystem operation failed').slice(0, 500)));
+      }
+      finish(null, parsed);
+    });
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
 function safeRecord(record) {
   return {
     id: record.id,
@@ -163,6 +214,7 @@ export async function createDesktopManager(options = {}) {
   }
   const docker = options.dockerRunner ?? runDocker;
   const dockerBinary = options.dockerBinaryRunner ?? runDockerBinary;
+  const dockerJson = options.dockerJsonRunner ?? runDockerJson;
   const image = options.image ?? process.env.GROKBOT_DESKTOP_IMAGE ?? DEFAULT_IMAGE;
   const dataDir = path.resolve(options.dataDir ?? process.env.GROKBOT_DESKTOP_DATA ?? '../../data');
   const storePath = path.join(dataDir, 'desktops.json');
@@ -418,6 +470,39 @@ export async function createDesktopManager(options = {}) {
           }
           await docker(['container', 'exec', desktop.container, ...command], 15_000);
           return sendJson(response, 200, { ok: true, action, agentId: desktop.agentId });
+        }
+      }
+      const filesMatch = url.pathname.match(/^\\/desktops\\/([^/]+)\\/files$/);
+      if (request.method === 'POST' && filesMatch) {
+        const id = decodeURIComponent(filesMatch[1]);
+        const desktop = findDesktop(id);
+        if (request.headers['x-grokbot-agent'] !== desktop.agentId) {
+          throw new HttpError(403, 'Agent is not assigned to this desktop');
+        }
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            Object.keys(body).some((key) => !['operation', 'path', 'content'].includes(key)) ||
+            !['list', 'stat', 'read', 'write', 'mkdir', 'delete'].includes(body.operation)) {
+          throw new HttpError(400, 'Filesystem request requires operation and optional relative path/content');
+        }
+        if (body.path !== undefined && (typeof body.path !== 'string' || body.path.length > 1024)) {
+          throw new HttpError(400, 'Filesystem path must be a relative string no longer than 1024 characters');
+        }
+        if (body.operation === 'write' && (typeof body.content !== 'string' || Buffer.byteLength(body.content, 'utf8') > 128 * 1024)) {
+          throw new HttpError(400, 'Filesystem write content must be UTF-8 text no larger than 128 KiB');
+        }
+        if (body.operation !== 'write' && body.content !== undefined) {
+          throw new HttpError(400, 'content is only accepted for write operations');
+        }
+        try {
+          const result = await dockerJson(desktop.container, {
+            operation: body.operation,
+            path: body.path ?? '.',
+            ...(body.content !== undefined ? { content: body.content } : {})
+          });
+          return sendJson(response, 200, result);
+        } catch (error) {
+          throw new HttpError(400, String(error?.message ?? error).slice(0, 500));
         }
       }
       throw new HttpError(404, 'Route not found');

@@ -12,6 +12,12 @@ async function withServer(t, options = {}) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-desktop-test-'));
   const calls = [];
   const binaryCalls = [];
+  const jsonCalls = [];
+  const dockerJsonRunner = async (container, payload) => {
+    jsonCalls.push({ container, payload });
+    if (payload.operation === 'list') return { ok: true, entries: [] };
+    return { ok: true, path: payload.path, bytes: Buffer.byteLength(payload.content ?? '') };
+  };
   const dockerBinaryRunner = async (args) => {
     binaryCalls.push([...args]);
     return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -21,7 +27,7 @@ async function withServer(t, options = {}) {
     return { stdout: 'ok\n', stderr: '' };
   };
   const manager = await createDesktopManager({
-    dataDir, token: TOKEN, dockerRunner, dockerBinaryRunner,
+    dataDir, token: TOKEN, dockerRunner, dockerBinaryRunner, dockerJsonRunner,
     viewerPortStart: 17000, viewerPortEnd: 17020,
     ...options
   });
@@ -40,7 +46,7 @@ async function withServer(t, options = {}) {
       ...(init.headers ?? {})
     }
   });
-  return { base, calls, binaryCalls, request };
+  return { base, calls, binaryCalls, jsonCalls, request };
 }
 
 test('health is public but management routes require bearer authentication', async (t) => {
@@ -249,4 +255,31 @@ test('agent-scoped click, type and key actions validate input and use fixed comm
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('type')));
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('key')));
   assert.ok(execCalls.every((args) => !args.includes('-c')));
+});
+
+test('filesystem API is restricted to the assigned agent and fixed workspace operations', async (t) => {
+  const { request, jsonCalls } = await withServer(t);
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-grokbot-agent': 'agent-fs' };
+  const create = await request('/desktops', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ agentId: 'agent-fs' })
+  });
+  const desktop = await create.json();
+  const denied = await request(`/desktops/${desktop.id}/files`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'x-grokbot-agent': 'other' , 'content-type':'application/json' },
+    body: JSON.stringify({ operation: 'list', path: '.' })
+  });
+  assert.equal(denied.status, 403);
+
+  const listed = await request(`/desktops/${desktop.id}/files`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ operation: 'list', path: '.' })
+  });
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).ok, true);
+  assert.equal(jsonCalls[0].container, desktop.container);
+  assert.deepEqual(jsonCalls[0].payload, { operation: 'list', path: '.' });
 });
