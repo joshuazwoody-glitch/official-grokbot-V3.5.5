@@ -16,7 +16,7 @@ Last updated: 2026-12-30.
 
 ## In progress
 
-- Corrected two test expectations after the first completed CI run (8/10 desktop tests passed); obtain a fresh GitHub Actions run for desktop tests, registry tests, and the image build.
+- Inspected two completed CI failures and recorded their logs. Corrected named-volume and screenshot-path assertions, then fixed the over-escaped key-combination validator which rejected ctrl+l. The follow-up revision has not yet been verified.
 - Run a real Docker image build and live noVNC/viewer smoke test on a Docker-capable host.
 - Verify two-desktop persistence and isolation on a real Docker host.
 

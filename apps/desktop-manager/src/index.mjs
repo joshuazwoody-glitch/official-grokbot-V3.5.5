@@ -403,8 +403,11 @@ export async function createDesktopManager(options = {}) {
             }
             command = ['xdotool', 'type', '--clearmodifiers', '--delay', '1', '--', body.text];
           } else {
+            const keyParts = typeof body?.keys === 'string' ? body.keys.split('+') : [];
             if (!body || Object.keys(body).some((key) => key !== 'keys') ||
-                typeof body.keys !== 'string' || !/^[A-Za-z0-9_]+(?:\\+[A-Za-z0-9_]+)*$/.test(body.keys)) {
+                typeof body.keys !== 'string' || body.keys.length > 64 ||
+                keyParts.length < 1 || keyParts.length > 4 ||
+                keyParts.some((part) => !/^[A-Za-z0-9_]{1,32}$/.test(part))) {
               throw new HttpError(400, 'Key action requires a safe key name or combination');
             }
             command = ['xdotool', 'key', '--clearmodifiers', body.keys];

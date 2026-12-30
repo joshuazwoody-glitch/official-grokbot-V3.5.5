@@ -148,7 +148,8 @@ test('run arguments enforce the container boundary and do not expose caller moun
   assert.ok(args.includes('--memory'));
   assert.ok(args.includes('--pids-limit'));
   const mount = args[args.indexOf('--mount') + 1];
-  assert.match(mount, /^type=volume,src=[^,]+,dst=\\/home\\/grokbot$/);
+  assert.ok(mount.startsWith('type=volume,src='));
+  assert.ok(mount.endsWith(',dst=/home/grokbot'));
   assert.ok(!args.some((arg) => arg.includes('type=bind') || arg.includes('docker.sock')));
   assert.ok(args.includes('grokbot-desktop:dev'));
 });
