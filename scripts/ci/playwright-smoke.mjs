@@ -5,7 +5,19 @@ const port = Number(process.argv[2]);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error('Expected a valid loopback CDP port argument');
 }
-const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 15_000 });
+const response = await fetch('http://127.0.0.1:' + port + '/json/version', {
+  signal: AbortSignal.timeout(5000),
+  redirect: 'error'
+});
+if (!response.ok) throw new Error('Chromium DevTools discovery returned HTTP ' + response.status);
+const info = await response.json();
+const websocket = new URL(info.webSocketDebuggerUrl);
+if (websocket.protocol !== 'ws:' || !websocket.pathname.startsWith('/devtools/browser/')) {
+  throw new Error('Chromium returned an invalid DevTools WebSocket URL');
+}
+websocket.hostname = '127.0.0.1';
+websocket.port = String(port);
+const browser = await chromium.connectOverCDP(websocket.toString(), { timeout: 15_000 });
 try {
   const context = browser.contexts()[0];
   if (!context) throw new Error('Chromium exposed no default browser context');
