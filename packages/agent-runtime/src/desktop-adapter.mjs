@@ -116,7 +116,7 @@ export function createDesktopRegistryAdapter(options = {}) {
 
   async function screenshot(agentId, signal) {
     const desktop = await ensureDesktop(agentId, signal);
-    const response = await request('/desktops/' + encodeURIComponent(desktop.id) + '/screenshot', { method: 'GET', signal });
+    const response = await request('/desktops/' + encodeURIComponent(desktop.id) + '/screenshot', agentId, { method: 'GET', signal });
     if (response.headers.get('content-type') !== 'image/png') throw new Error('Desktop screenshot did not return PNG content');
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length < 24 || bytes.length > MAX_SCREENSHOT_BYTES ||
@@ -132,7 +132,7 @@ export function createDesktopRegistryAdapter(options = {}) {
 
   async function action(agentId, actionName, body, signal) {
     const desktop = await ensureDesktop(agentId, signal);
-    const response = await request('/desktops/' + encodeURIComponent(desktop.id) + '/actions/' + actionName, {
+    const response = await request('/desktops/' + encodeURIComponent(desktop.id) + '/actions/' + actionName, agentId, {
       method: 'POST', body: JSON.stringify(body), signal
     });
     const result = await response.json();

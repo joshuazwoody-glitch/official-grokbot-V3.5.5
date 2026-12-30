@@ -63,6 +63,7 @@ test('desktop screenshot is returned as validated PNG data for model perception'
   assert.ok(calls.every((call) => call.auth === 'Bearer ' + TOKEN));
   assert.ok(calls.length > 0);
   assert.ok(calls.every((call) => call.agent === 'agent-a'), JSON.stringify(calls));
+  assert.ok(calls.some((call) => call.url.endsWith('/screenshot') && call.agent === 'agent-a'));
 });
 
 test('desktop click is followed by a screenshot for action verification', async (t) => {
@@ -77,8 +78,8 @@ test('desktop click is followed by a screenshot for action verification', async 
   assert.equal(result.ok, true);
   assert.equal(result.data.screenshotCaptured, true);
   assert.equal(result.data.action, 'click');
-  assert.ok(calls.some((call) => call.url.endsWith('/actions/click')));
-  assert.ok(calls.some((call) => call.url.endsWith('/screenshot')));
+  assert.ok(calls.some((call) => call.url.endsWith('/actions/click') && call.agent === 'agent-a'));
+  assert.ok(calls.some((call) => call.url.endsWith('/screenshot') && call.agent === 'agent-a'));
 });
 
 test('unassigned desktop control tool fails before making manager requests', async (t) => {
