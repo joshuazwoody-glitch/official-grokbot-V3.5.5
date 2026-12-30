@@ -399,3 +399,42 @@ test('double-click and pointer movement validate coordinates and execute fixed x
   assert.ok(calls.some((args) => args.includes('--repeat') && args.includes('2') && args.includes('--delay') && args.includes('100')));
   assert.ok(calls.some((args) => args.includes('mousemove') && args.includes('900') && args.includes('600')));
 });
+
+test('restart lifecycle action restarts only the selected desktop and persists running state', async (t) => {
+  const { request, calls } = await withServer(t);
+  const headers = { authorization: `Bearer ${TOKEN}` };
+  const created = await request('/desktops', {
+    method: 'POST', headers, body: JSON.stringify({ agentId: 'agent-restart' })
+  });
+  const desktop = await created.json();
+  const stopped = await request(`/desktops/${desktop.id}/stop`, { method: 'POST', headers });
+  assert.equal(stopped.status, 200);
+  const restarted = await request(`/desktops/${desktop.id}/restart`, { method: 'POST', headers });
+  assert.equal(restarted.status, 200);
+  assert.equal((await restarted.json()).status, 'running');
+  assert.ok(calls.some((args) => args[0] === 'container' && args[1] === 'restart' && args.includes(desktop.container)));
+});
+
+test('double-click and pointer movement validate coordinates and execute fixed xdotool arguments', async (t) => {
+  const { request, calls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const headers = { ...auth, 'x-grokbot-agent': 'agent-pointer' };
+  const created = await request('/desktops', {
+    method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'agent-pointer' })
+  });
+  const desktop = await created.json();
+  const doubleClick = await request(`/desktops/${desktop.id}/actions/double-click`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 400, y: 250, button: 1 })
+  });
+  assert.equal(doubleClick.status, 200);
+  const move = await request(`/desktops/${desktop.id}/actions/move`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 900, y: 600 })
+  });
+  assert.equal(move.status, 200);
+  const invalid = await request(`/desktops/${desktop.id}/actions/move`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 5000, y: 10 })
+  });
+  assert.equal(invalid.status, 400);
+  assert.ok(calls.some((args) => args.includes('--repeat') && args.includes('2') && args.includes('--delay') && args.includes('100')));
+  assert.ok(calls.some((args) => args.includes('mousemove') && args.includes('900') && args.includes('600')));
+});
