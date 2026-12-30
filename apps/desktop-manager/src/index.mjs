@@ -11,7 +11,7 @@ const DEFAULT_IMAGE = 'grokbot-desktop:dev';
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const DESKTOP_ID = /^[0-9a-f-]{36}$/i;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1']);
-const MAX_BODY = 16 * 1024;
+const MAX_BODY = 160 * 1024;
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -472,7 +472,7 @@ export async function createDesktopManager(options = {}) {
           return sendJson(response, 200, { ok: true, action, agentId: desktop.agentId });
         }
       }
-      const filesMatch = url.pathname.match(/^\\/desktops\\/([^/]+)\\/files$/);
+      const filesMatch = url.pathname.match(/^\/desktops\/([^/]+)\/files$/);
       if (request.method === 'POST' && filesMatch) {
         const id = decodeURIComponent(filesMatch[1]);
         const desktop = findDesktop(id);
