@@ -6,7 +6,7 @@ An open-source, local-first multi-agent desktop automation platform. GrokBot is 
 
 ## Project status
 
-The Phase 0 architecture and donor audit are documented on the feature branch. GrokBot now has a Responses API agent loop connected to the permissioned tool registry, persistent agent/task stores, an MCP supervisor bridge, desktop computer-use tools, an authenticated loopback runtime host, and a Playwright adapter attached to Chromium in each desktop. Browser navigation is disabled by default; a host administrator must configure exact allowed hostnames. The browser/CDP additions are awaiting their full CI verification. See docs/TEST_RESULTS.md. The engineering sequence is:
+The Phase 0 architecture and donor audit are documented on the feature branch. GrokBot now has a Responses API agent loop connected to the permissioned tool registry, persistent agent/task stores, an MCP supervisor bridge, desktop computer-use tools, an authenticated loopback runtime host, and Playwright attached to Chromium in each desktop. Browser navigation is disabled by default and uses a host-administered exact-host allowlist. Per-agent filesystem tools provide list/stat/read/search/write/mkdir/delete inside each desktop's isolated workspace; read/write grants are opt-in and deletion is approval-gated. Full CI, including the expanded real X11/Chromium and in-container filesystem search smoke, passed on run 52819882902. Live Windows-host validation remains outstanding. See docs/TEST_RESULTS.md. The engineering sequence is:
 
 1. Phase 0 — repository audit, architecture, security model, and implementation decisions.
 2. Desktop POC — a local Docker-managed Linux GUI desktop with browser viewing through noVNC.
