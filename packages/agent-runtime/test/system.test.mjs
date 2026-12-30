@@ -65,7 +65,10 @@ async function fakeDesktopManager(t) {
     return json(res, 404, { error: 'not found' });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  }));
   return { url: 'http://127.0.0.1:' + server.address().port, calls, workspace };
 }
 function json(res, status, data) {
@@ -150,6 +153,20 @@ test('agent config, conversation and task history survive a system restart', asy
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-restart-'));
   const desktop = await fakeDesktopManager(t);
   const model = 
+async function within(label, promise, timeoutMs = 15000) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label + ' timed out after ' + timeoutMs + 'ms')), timeoutMs);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 test('filesystem tools run through the agent runtime inside the agent-owned desktop workspace', async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-filesystem-'));
   const desktop = await fakeDesktopManager(t);
@@ -195,22 +212,22 @@ test('filesystem tools run through the agent runtime inside the agent-owned desk
     await fs.rm(dataDir, { recursive: true, force: true });
   });
 
-  await system.registerAgent('agent-system', {
+  await within('register filesystem agent', system.registerAgent('agent-system', {
     name: 'Workspace builder',
     allowFilesystemAccess: true,
     allowFilesystemWrite: true
-  });
+  }));
   const toolIds = system.discoverTools('agent-system').map((tool) => tool.id);
   assert.ok(toolIds.includes('filesystem.read'));
   assert.ok(toolIds.includes('filesystem.search'));
   assert.ok(toolIds.includes('filesystem.write'));
-  assert.ok(!toolIds.includes('filesystem.delete') || toolIds.includes('filesystem.delete'));
+  assert.ok(toolIds.includes('filesystem.delete'), 'filesystem delete is assigned but always approval-gated');
 
-  const result = await system.runTurn({
+  const result = await within('filesystem agent turn', system.runTurn({
     agentId: 'agent-system',
     taskId: 'task-filesystem-write',
     input: 'Create src/main.mjs exporting value 42.'
-  });
+  }));
   assert.equal(result.status, 'completed');
   assert.equal(result.toolCalls, 1);
   assert.equal(desktop.workspace.get('agent-system:src/main.mjs'), 'export const value = 42;');
@@ -223,16 +240,16 @@ test('filesystem tools run through the agent runtime inside the agent-owned desk
     content: 'export const value = 42;'
   });
 
-  const read = await system.registry.invoke({
+  const read = await within('filesystem read operation', system.registry.invoke({
     toolId: 'filesystem.read', version: '1.0.0', agentId: 'agent-system',
     input: { path: 'src/main.mjs' }
-  });
+  }));
   assert.equal(read.ok, true);
   assert.equal(read.data.content, 'export const value = 42;');
-  const search = await system.registry.invoke({
+  const search = await within('filesystem search operation', system.registry.invoke({
     toolId: 'filesystem.search', version: '1.0.0', agentId: 'agent-system',
     input: { path: 'src', query: 'value = 42' }
-  });
+  }));
   assert.equal(search.ok, true);
   assert.equal(search.data.results[0].path, 'src/main.mjs');
 });
