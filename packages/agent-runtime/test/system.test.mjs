@@ -332,7 +332,7 @@ test('disabling desktop control revokes previously granted click/type/key tools'
   assert.ok(system.discoverTools('agent-system').some((tool) => tool.id === 'desktop.click'));
   await system.registerAgent('agent-system', { allowDesktopControl: false });
   const tools = system.discoverTools('agent-system').map((tool) => tool.id);
-  assert.deepEqual(tools, ['browser.inspect', 'browser.screenshot', 'browser.tabs', 'desktop.screenshot']);
+  assert.deepEqual(tools.sort(), ['browser.inspect', 'browser.screenshot', 'browser.tabs', 'desktop.screenshot']);
 });
 
 test('browser control grants are opt-in and revoked when an agent is downgraded', async (t) => {
