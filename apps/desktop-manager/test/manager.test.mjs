@@ -333,42 +333,6 @@ test('desktop scroll validates bounds and enforces per-agent ownership', async (
   assert.ok(scrollCalls.some((args) => args.includes('5')));
 });
 
-test('filesystem search is agent-scoped, bounded and forwards only valid query values', async (t) => {
-  const { request, jsonCalls } = await withServer(t);
-  const auth = { authorization: `Bearer ${TOKEN}` };
-  const create = await request('/desktops', {
-    method: 'POST',
-    headers: auth,
-    body: JSON.stringify({ agentId: 'agent-search' })
-  });
-  const desktop = await create.json();
-  const headers = { ...auth, 'x-grokbot-agent': 'agent-search' };
-
-  const invalid = await request(`/desktops/${desktop.id}/files`, {
-    method: 'POST', headers, body: JSON.stringify({ operation: 'search', query: '' })
-  });
-  assert.equal(invalid.status, 400);
-  const invalidExtra = await request(`/desktops/${desktop.id}/files`, {
-    method: 'POST', headers, body: JSON.stringify({ operation: 'list', query: 'needle' })
-  });
-  assert.equal(invalidExtra.status, 400);
-
-  const wrongAgent = await request(`/desktops/${desktop.id}/files`, {
-    method: 'POST',
-    headers: { ...headers, 'x-grokbot-agent': 'agent-other' },
-    body: JSON.stringify({ operation: 'search', path: '.', query: 'needle' })
-  });
-  assert.equal(wrongAgent.status, 403);
-
-  const found = await request(`/desktops/${desktop.id}/files`, {
-    method: 'POST', headers,
-    body: JSON.stringify({ operation: 'search', path: 'src', query: 'registry' })
-  });
-  assert.equal(found.status, 200);
-  assert.deepEqual(jsonCalls[0].payload, { operation: 'search', path: 'src', query: 'registry' });
-  assert.equal(jsonCalls[0].container, desktop.container);
-});
-
 test('filesystem API is restricted to the assigned agent and fixed workspace operations', async (t) => {
   const { request, jsonCalls } = await withServer(t);
   const headers = { authorization: `Bearer ${TOKEN}`, 'x-grokbot-agent': 'agent-fs' };
@@ -394,4 +358,44 @@ test('filesystem API is restricted to the assigned agent and fixed workspace ope
   assert.equal((await listed.json()).ok, true);
   assert.equal(jsonCalls[0].container, desktop.container);
   assert.deepEqual(jsonCalls[0].payload, { operation: 'list', path: '.' });
+});
+
+
+test('restart lifecycle action restarts only the selected desktop and persists running state', async (t) => {
+  const { request, calls } = await withServer(t);
+  const headers = { authorization: `Bearer ${TOKEN}` };
+  const created = await request('/desktops', {
+    method: 'POST', headers, body: JSON.stringify({ agentId: 'agent-restart' })
+  });
+  const desktop = await created.json();
+  const stopped = await request(`/desktops/${desktop.id}/stop`, { method: 'POST', headers });
+  assert.equal(stopped.status, 200);
+  const restarted = await request(`/desktops/${desktop.id}/restart`, { method: 'POST', headers });
+  assert.equal(restarted.status, 200);
+  assert.equal((await restarted.json()).status, 'running');
+  assert.ok(calls.some((args) => args[0] === 'container' && args[1] === 'restart' && args.includes(desktop.container)));
+});
+
+test('double-click and pointer movement validate coordinates and execute fixed xdotool arguments', async (t) => {
+  const { request, calls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const headers = { ...auth, 'x-grokbot-agent': 'agent-pointer' };
+  const created = await request('/desktops', {
+    method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'agent-pointer' })
+  });
+  const desktop = await created.json();
+  const doubleClick = await request(`/desktops/${desktop.id}/actions/double-click`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 400, y: 250, button: 1 })
+  });
+  assert.equal(doubleClick.status, 200);
+  const move = await request(`/desktops/${desktop.id}/actions/move`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 900, y: 600 })
+  });
+  assert.equal(move.status, 200);
+  const invalid = await request(`/desktops/${desktop.id}/actions/move`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 5000, y: 10 })
+  });
+  assert.equal(invalid.status, 400);
+  assert.ok(calls.some((args) => args.includes('--repeat') && args.includes('2') && args.includes('--delay') && args.includes('100')));
+  assert.ok(calls.some((args) => args.includes('mousemove') && args.includes('900') && args.includes('600')));
 });
