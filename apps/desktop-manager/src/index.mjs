@@ -42,6 +42,27 @@ export async function runDocker(args, timeoutMs = 120_000) {
   }
 }
 
+export async function runDockerBinary(args, timeoutMs = 15_000) {
+  if (!Array.isArray(args) || args.some((value) => typeof value !== 'string')) {
+    throw new TypeError('Docker arguments must be an array of strings');
+  }
+  try {
+    const result = await execFile('docker', args, {
+      encoding: 'buffer',
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+      shell: false
+    });
+    return Buffer.from(result.stdout ?? []);
+  } catch (error) {
+    const detail = [error?.stderr, error?.stdout, error?.message]
+      .filter(Boolean).map((v) => Buffer.isBuffer(v) ? v.toString('utf8') : String(v))
+      .join('\n').slice(-2000);
+    throw new Error(detail || 'Docker binary operation failed');
+  }
+}
+
 function safeRecord(record) {
   return {
     id: record.id,
@@ -133,6 +154,7 @@ export async function createDesktopManager(options = {}) {
     throw new Error('GROKBOT_DESKTOP_TOKEN must be set to a random value of at least 32 characters');
   }
   const docker = options.dockerRunner ?? runDocker;
+  const dockerBinary = options.dockerBinaryRunner ?? runDockerBinary;
   const image = options.image ?? process.env.GROKBOT_DESKTOP_IMAGE ?? DEFAULT_IMAGE;
   const dataDir = path.resolve(options.dataDir ?? process.env.GROKBOT_DESKTOP_DATA ?? './data');
   const storePath = path.join(dataDir, 'desktops.json');
@@ -312,7 +334,7 @@ export async function createDesktopManager(options = {}) {
         return sendJson(response, 201, created);
       }
 
-      const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop))?$/);
+      const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop|screenshot|actions\/click|actions\/type|actions\/key))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         const action = match[2] ?? null;
@@ -325,6 +347,59 @@ export async function createDesktopManager(options = {}) {
         }
         if (request.method === 'DELETE' && !action) {
           return sendJson(response, 200, await exclusive(() => deleteDesktop(id)));
+        }
+        if (action === 'screenshot' && request.method === 'GET') {
+          const desktop = findDesktop(id);
+          if (request.headers['x-grokbot-agent'] !== desktop.agentId) {
+            throw new HttpError(403, 'Agent is not assigned to this desktop');
+          }
+          const bytes = await dockerBinary([
+            'container', 'exec', desktop.container,
+            '/usr/bin/import', '-display', ':99', '-window', 'root', 'png:-'
+          ], 15_000);
+          if (!Buffer.isBuffer(bytes) || bytes.length < 8 || bytes.length > 8 * 1024 * 1024) {
+            throw new HttpError(502, 'Desktop screenshot returned invalid or oversized image data');
+          }
+          response.writeHead(200, {
+            ...response.getHeaders(),
+            'content-type': 'image/png',
+            'content-length': bytes.length,
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff'
+          });
+          response.end(bytes);
+          return;
+        }
+        if (request.method === 'POST' && action?.startsWith('actions/')) {
+          const desktop = findDesktop(id);
+          if (request.headers['x-grokbot-agent'] !== desktop.agentId) {
+            throw new HttpError(403, 'Agent is not assigned to this desktop');
+          }
+          const body = await readBody(request);
+          let command;
+          if (action === 'actions/click') {
+            if (!body || Object.keys(body).some((key) => !['x', 'y', 'button'].includes(key)) ||
+                !Number.isInteger(body.x) || !Number.isInteger(body.y) ||
+                body.x < 0 || body.x > 4095 || body.y < 0 || body.y > 4095 ||
+                ![1, 2, 3].includes(body.button)) {
+              throw new HttpError(400, 'Click requires integer x/y coordinates from 0-4095 and button 1, 2, or 3');
+            }
+            command = ['xdotool', 'mousemove', String(body.x), String(body.y), 'click', String(body.button)];
+          } else if (action === 'actions/type') {
+            if (!body || Object.keys(body).some((key) => key !== 'text') ||
+                typeof body.text !== 'string' || body.text.length < 1 || body.text.length > 4000) {
+              throw new HttpError(400, 'Type action requires text between 1 and 4000 characters');
+            }
+            command = ['xdotool', 'type', '--clearmodifiers', '--delay', '1', '--', body.text];
+          } else {
+            if (!body || Object.keys(body).some((key) => key !== 'keys') ||
+                typeof body.keys !== 'string' || !/^[A-Za-z0-9_+]{1,64}$/.test(body.keys)) {
+              throw new HttpError(400, 'Key action requires a safe key name or combination');
+            }
+            command = ['xdotool', 'key', '--clearmodifiers', body.keys];
+          }
+          await docker(['container', 'exec', desktop.container, ...command], 15_000);
+          return sendJson(response, 200, { ok: true, action, agentId: desktop.agentId });
         }
       }
       throw new HttpError(404, 'Route not found');
