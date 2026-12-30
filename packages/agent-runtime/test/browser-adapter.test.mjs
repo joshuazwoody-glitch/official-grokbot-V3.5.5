@@ -115,7 +115,7 @@ test('registers Playwright tools and applies distinct read/control grants per ag
   await adapter.assignAgent('agent-a', { allowBrowserControl: true });
   await adapter.assignAgent('agent-b', { allowBrowserControl: false });
   assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id).sort(), [
-    'browser.click', 'browser.fill', 'browser.inspect', 'browser.navigate', 'browser.scroll', 'browser.screenshot', 'browser.tabs'
+    'browser.click', 'browser.fill', 'browser.inspect', 'browser.navigate', 'browser.screenshot', 'browser.scroll', 'browser.tabs'
   ]);
   assert.deepEqual(registry.discover('agent-b').map((tool) => tool.id).sort(), [
     'browser.inspect', 'browser.screenshot', 'browser.tabs'
