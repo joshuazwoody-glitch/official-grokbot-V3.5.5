@@ -38,12 +38,17 @@ chromium \
   --no-first-run \
   --no-default-browser-check \
   --user-data-dir="$HOME/.config/chromium" \
-  --remote-debugging-address=0.0.0.0 \
   --remote-debugging-port=9222 \
   --remote-allow-origins='*' \
   --start-maximized \
   about:blank >/tmp/chromium.log 2>&1 &
 CHROMIUM_PID=$!
 echo "$CHROMIUM_PID" >/tmp/chromium.pid
+
+# Chromium intentionally binds DevTools to container loopback. Relay it to a
+# distinct container port; Docker publishes that port only on host 127.0.0.1.
+socat TCP-LISTEN:9223,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:9222 >/tmp/cdp-relay.log 2>&1 &
+CDP_RELAY_PID=$!
+echo "$CDP_RELAY_PID" >/tmp/cdp-relay.pid
 
 exec websockify --web=/usr/share/novnc/ 0.0.0.0:6080 127.0.0.1:5900

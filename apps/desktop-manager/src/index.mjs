@@ -145,7 +145,7 @@ export function buildRunArgs(record) {
     '--tmpfs', '/run:rw,nosuid,nodev,uid=10001,gid=10001,mode=755,size=64m',
     '--mount', `type=volume,src=${record.volume},dst=/home/grokbot`,
     '--publish', `127.0.0.1:${record.viewerPort}:6080`,
-    '--publish', `127.0.0.1:${record.browserPort}:9222`,
+    '--publish', `127.0.0.1:${record.browserPort}:9223`,
     '--memory', '2g',
     '--cpus', '2',
     '--pids-limit', '256',

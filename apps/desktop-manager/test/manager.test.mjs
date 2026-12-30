@@ -94,7 +94,7 @@ test('creates isolated resources per agent and rejects duplicate agent desktop',
   assert.ok(runCalls.every((args) => args.includes('--user') && args.includes('10001:10001')));
   assert.ok(runCalls.every((args) => !args.some((arg) => arg.includes('/var/run/docker.sock'))));
   assert.ok(runCalls.every((args) => args.some((arg) => arg.startsWith('127.0.0.1:') && arg.endsWith(':6080'))));
-  assert.ok(runCalls.every((args) => args.some((arg) => arg.startsWith('127.0.0.1:') && arg.endsWith(':9222'))));
+  assert.ok(runCalls.every((args) => args.some((arg) => arg.startsWith('127.0.0.1:') && arg.endsWith(':9223'))));
 });
 
 test('start, stop, list and delete use only manager-owned resource identifiers', async (t) => {
@@ -162,7 +162,7 @@ test('run arguments enforce the container boundary and do not expose caller moun
   assert.ok(mount.endsWith(',dst=/home/grokbot'));
   assert.ok(!args.some((arg) => arg.includes('type=bind') || arg.includes('docker.sock')));
   assert.ok(args.includes('grokbot-desktop:dev'));
-  assert.ok(args.includes('127.0.0.1:27001:9222'));
+  assert.ok(args.includes('127.0.0.1:27001:9223'));
 });
 
 test('enforces exact CORS origins and supports authenticated dashboard preflight', async (t) => {

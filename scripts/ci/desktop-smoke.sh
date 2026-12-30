@@ -27,7 +27,7 @@ docker run --detach \
   --tmpfs "/run:rw,nosuid,nodev,uid=10001,gid=10001,mode=755,size=64m" \
   --mount "type=volume,src=$VOLUME,dst=/home/grokbot" \
   --publish 127.0.0.1::6080 \
-  --publish 127.0.0.1::9222 \
+  --publish 127.0.0.1::9223 \
   --memory 2g \
   --cpus 2 \
   --pids-limit 256 \
@@ -42,7 +42,7 @@ case "$PUBLISHED" in
   *) echo "Viewer did not bind to loopback: $PUBLISHED" >&2; exit 1 ;;
 esac
 PORT="${PUBLISHED##*:}"
-CDP_PUBLISHED="$(docker port "$CONTAINER" 9222/tcp)"
+CDP_PUBLISHED="$(docker port "$CONTAINER" 9223/tcp)"
 case "$CDP_PUBLISHED" in
   127.0.0.1:*) ;;
   *) echo "CDP endpoint did not bind to loopback: $CDP_PUBLISHED" >&2; exit 1 ;;
@@ -73,7 +73,7 @@ done
 
 if [ "$PAGE_READY" -ne 1 ] || [ "$CDP_READY" -ne 1 ] || [ "$X_READY" -ne 1 ] || [ "$VNC_READY" -ne 1 ]; then
   echo "Desktop readiness failed: noVNC_HTTP=$PAGE_READY CDP_HTTP=$CDP_READY X11=$X_READY x11vnc_process=$VNC_READY" >&2
-  for FILE in /tmp/xvfb.log /tmp/xfce.log /tmp/x11vnc.log /tmp/chromium.log; do
+  for FILE in /tmp/xvfb.log /tmp/xfce.log /tmp/x11vnc.log /tmp/chromium.log /tmp/cdp-relay.log; do
     echo "--- $FILE ---" >&2
     docker exec "$CONTAINER" cat "$FILE" 2>&1 || true
   done
@@ -123,4 +123,4 @@ then
   exit 1
 fi
 
-echo "Desktop smoke test passed: X11, x11vnc, noVNC page, Playwright CDP interaction, loopback publishing and UID $USER_ID."
+echo "Desktop smoke test passed: X11, x11vnc, noVNC page, loopback-only Playwright CDP relay, loopback publishing and UID $USER_ID."
