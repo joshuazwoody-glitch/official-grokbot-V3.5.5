@@ -413,7 +413,7 @@ export async function createDesktopManager(options = {}) {
         return sendJson(response, 201, created);
       }
 
-      const match = url.pathname.match(/^\\/desktops\\/([^/]+)(?:\\/(start|stop|restart|screenshot|actions\\/click|actions\\/double-click|actions\\/move|actions\\/type|actions\\/key|actions\\/scroll))?$/);
+      const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop|restart|screenshot|actions\/click|actions\/double-click|actions\/move|actions\/type|actions\/key|actions\/scroll))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         const action = match[2] ?? null;
