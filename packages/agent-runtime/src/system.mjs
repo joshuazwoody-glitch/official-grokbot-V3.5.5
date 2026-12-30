@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createToolRegistry } from '../../tool-system/src/registry.mjs';
 import { createFileToolStore } from '../../tool-system/src/file-store.mjs';
-import { createMcpSupervisor, createSdkMcpConnectorFactory } from '../../mcp-client/src/supervisor.mjs';
+import { createMcpSupervisor, createSdkMcpConnectorFactory, validateMcpServerConfig } from '../../mcp-client/src/supervisor.mjs';
 import { createMcpRegistryBridge, createRegistryMcpAuthorizer } from '../../mcp-client/src/registry-bridge.mjs';
 import { createDesktopRegistryAdapter } from './desktop-adapter.mjs';
 import { createAgentRuntime } from './runtime.mjs';
@@ -94,15 +94,32 @@ export function createGrokBotSystem(options = {}) {
     if (!config || typeof config !== 'object' || Array.isArray(config)) {
       throw new TypeError('Agent configuration must be an object');
     }
+    const previousConfig = await agentStore.getAgentConfig(agentId);
+    const toolAssignments = config.toolAssignments ?? previousConfig?.toolAssignments ?? [];
+    if (!Array.isArray(toolAssignments)) throw new TypeError('toolAssignments must be an array');
+    for (const assignment of toolAssignments) {
+      if (!assignment || typeof assignment.toolId !== 'string' ||
+          !Array.isArray(assignment.scopes ?? []) ||
+          (assignment.scopes ?? []).some((scope) => typeof scope !== 'string')) {
+        throw new TypeError('Each tool assignment requires toolId and a string scopes array');
+      }
+    }
     const safeConfig = await agentStore.saveAgentConfig(agentId, {
-      name: config.name ?? agentId,
-      model: config.model ?? options.modelName ?? null,
-      allowDesktopControl: config.allowDesktopControl === true,
-      metadata: config.metadata ?? {}
+      name: config.name ?? previousConfig?.name ?? agentId,
+      model: config.model ?? previousConfig?.model ?? options.modelName ?? null,
+      allowDesktopControl: config.allowDesktopControl ?? previousConfig?.allowDesktopControl ?? false,
+      toolAssignments,
+      metadata: config.metadata ?? previousConfig?.metadata ?? {}
     });
     const desktopTools = desktopAdapter.assignAgent(agentId, {
       allowDesktopControl: safeConfig.allowDesktopControl
     });
+    for (const assignment of safeConfig.toolAssignments) {
+      registry.assignAgentTool(agentId, assignment.toolId, {
+        scopes: assignment.scopes ?? [],
+        maxPermissionLevel: assignment.maxPermissionLevel ?? 'read-only'
+      });
+    }
     return {
       agentId,
       config: safeConfig,
@@ -114,12 +131,100 @@ export function createGrokBotSystem(options = {}) {
   }
 
   async function connectMcpServer(config) {
-    const installed = supervisor.addServer(config);
+    const safeConfig = validateMcpServerConfig(config, {
+      allowedRemoteHosts: options.allowedMcpRemoteHosts ?? []
+    });
+    const installed = supervisor.addServer(safeConfig);
+    try {
+      await agentStore.saveMcpServerConfig(safeConfig);
+    } catch (error) {
+      await supervisor.removeServer(safeConfig.id);
+      throw error;
+    }
     const results = [];
-    for (const agentId of Object.keys(config.agentAccess ?? {})) {
-      results.push(await mcpBridge.connectAndSync(config.id, agentId));
+    for (const agentId of Object.keys(safeConfig.agentAccess ?? {})) {
+      results.push(await mcpBridge.connectAndSync(safeConfig.id, agentId));
     }
     return { installed, agents: results };
+  }
+
+  async function assignTool(agentId, assignment) {
+    assertAgentId(agentId);
+    const config = await agentStore.getAgentConfig(agentId);
+    if (!config) throw new Error('Agent is not registered');
+    const next = {
+      toolId: assignment?.toolId,
+      scopes: assignment?.scopes ?? [],
+      maxPermissionLevel: assignment?.maxPermissionLevel ?? 'read-only'
+    };
+    if (typeof next.toolId !== 'string' || !Array.isArray(next.scopes) ||
+        next.scopes.some((scope) => typeof scope !== 'string')) {
+      throw new TypeError('Tool assignment requires a toolId and scopes array');
+    }
+    const assignments = [...(config.toolAssignments ?? []).filter((item) => item.toolId !== next.toolId), next];
+    await agentStore.saveAgentConfig(agentId, { ...config, toolAssignments: assignments });
+    return registry.assignAgentTool(agentId, next.toolId, {
+      scopes: next.scopes,
+      maxPermissionLevel: next.maxPermissionLevel
+    });
+  }
+
+  let initializePromise;
+  async function initialize() {
+    if (initializePromise) return initializePromise;
+    initializePromise = (async () => {
+      const restoredAgents = [];
+      const restoredServers = [];
+      const failures = [];
+      for (const { agentId, config } of await agentStore.listAgents()) {
+        try {
+          desktopAdapter.assignAgent(agentId, { allowDesktopControl: config.allowDesktopControl === true });
+          for (const assignment of config.toolAssignments ?? []) {
+            registry.assignAgentTool(agentId, assignment.toolId, {
+              scopes: assignment.scopes ?? [],
+              maxPermissionLevel: assignment.maxPermissionLevel ?? 'read-only'
+            });
+          }
+          restoredAgents.push(agentId);
+        } catch (error) {
+          failures.push({ agentId, stage: 'agent-restore', error: String(error?.message ?? error).slice(0, 500) });
+        }
+      }
+      for (const config of await agentStore.listMcpServerConfigs()) {
+        try {
+          if (!supervisor.listServers().some((server) => server.id === config.id)) {
+            supervisor.addServer(config);
+          }
+          const agents = [];
+          for (const agentId of Object.keys(config.agentAccess ?? {})) {
+            try {
+              agents.push(await mcpBridge.connectAndSync(config.id, agentId));
+            } catch (error) {
+              failures.push({ serverId: config.id, agentId, stage: 'mcp-connect', error: String(error?.message ?? error).slice(0, 500) });
+            }
+          }
+          restoredServers.push({ serverId: config.id, agents });
+        } catch (error) {
+          failures.push({ serverId: config.id, stage: 'mcp-restore', error: String(error?.message ?? error).slice(0, 500) });
+        }
+      }
+      return { restoredAgents, restoredServers, failures };
+    })();
+    return initializePromise;
+  }
+
+  async function reconnectMcpServer(serverId, agentId) {
+    assertAgentId(agentId);
+    const config = await agentStore.getMcpServerConfig(serverId);
+    if (!config || !Object.hasOwn(config.agentAccess ?? {}, agentId)) {
+      throw new Error('MCP server is not assigned to this agent');
+    }
+    return mcpBridge.connectAndSync(serverId, agentId);
+  }
+
+  async function removeMcpServer(serverId) {
+    await supervisor.removeServer(serverId);
+    return agentStore.deleteMcpServerConfig(serverId);
   }
 
   async function runTurn(request) {
@@ -144,8 +249,12 @@ export function createGrokBotSystem(options = {}) {
 
   return {
     registerAgent,
+    assignTool,
+    initialize,
     runTurn,
     connectMcpServer,
+    reconnectMcpServer,
+    removeMcpServer,
     listAgents: () => agentStore.listAgents(),
     listTasks: (agentId) => agentStore.listTasks(agentId),
     getTask: (agentId, taskId) => agentStore.getTask(agentId, taskId),

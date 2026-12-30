@@ -4,7 +4,14 @@ import path from 'node:path';
 
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const MCP_SERVER_ID = /^[a-z][a-z0-9-]{1,62}$/;
 const SECRET_FIELD = /(api.?key|token|secret|password|credential|authorization)/i;
+
+function isSecretField(key) {
+  const normalized = String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (normalized.endsWith('secretref')) return false;
+  return SECRET_FIELD.test(key);
+}
 
 export class AgentStoreError extends Error {
   constructor(code, message) {
@@ -23,7 +30,7 @@ function redactSecrets(value) {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [key, item] of Object.entries(value)) {
-      out[key] = SECRET_FIELD.test(key) ? '[REDACTED]' : redactSecrets(item);
+      out[key] = isSecretField(key) ? '[REDACTED]' : redactSecrets(item);
     }
     return out;
   }
@@ -52,6 +59,7 @@ export function createFileAgentStore(options = {}) {
   const root = path.resolve(options.dataDir ?? './data/agents');
   const agentsDir = path.join(root, 'agents');
   const tasksDir = path.join(root, 'tasks');
+  const mcpDir = path.join(root, 'mcp-servers');
   const maxHistoryMessages = options.maxHistoryMessages ?? 500;
   const maxRecordBytes = options.maxRecordBytes ?? 12 * 1024 * 1024;
   const queues = new Map();
@@ -59,9 +67,11 @@ export function createFileAgentStore(options = {}) {
   async function ensure() {
     await mkdir(agentsDir, { recursive: true, mode: 0o700 });
     await mkdir(tasksDir, { recursive: true, mode: 0o700 });
+    await mkdir(mcpDir, { recursive: true, mode: 0o700 });
     await chmod(root, 0o700);
     await chmod(agentsDir, 0o700);
     await chmod(tasksDir, 0o700);
+    await chmod(mcpDir, 0o700);
   }
 
   function agentPath(agentId, file) {
@@ -148,6 +158,56 @@ export function createFileAgentStore(options = {}) {
     return agents;
   }
 
+  function mcpConfigPath(serverId) {
+    assertId(serverId, MCP_SERVER_ID, 'MCP server ID');
+    return path.join(mcpDir, serverId + '.json');
+  }
+
+  async function saveMcpServerConfig(config) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw new TypeError('MCP server configuration must be an object');
+    }
+    const target = mcpConfigPath(config.id);
+    const safe = redactSecrets(config);
+    if (containsRedaction(safe)) {
+      throw new AgentStoreError('SECRET_IN_CONFIG', 'MCP configuration must store credential references, never credential values');
+    }
+    await serialized(target, () => atomicWrite(target, {
+      serverId: config.id,
+      config: safe,
+      updatedAt: new Date().toISOString()
+    }));
+    return safe;
+  }
+
+  async function getMcpServerConfig(serverId) {
+    const record = await readJson(mcpConfigPath(serverId));
+    return record?.config ?? null;
+  }
+
+  async function listMcpServerConfigs() {
+    await ensure();
+    const files = await readdir(mcpDir);
+    const configs = [];
+    for (const name of files.filter((value) => value.endsWith('.json'))) {
+      const record = await readJson(path.join(mcpDir, name));
+      if (record?.config) configs.push(record.config);
+    }
+    return configs;
+  }
+
+  async function deleteMcpServerConfig(serverId) {
+    const target = mcpConfigPath(serverId);
+    const { unlink } = await import('node:fs/promises');
+    try {
+      await unlink(target);
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+
   async function loadHistory(agentId) {
     assertId(agentId, AGENT_ID, 'agent ID');
     const record = await readJson(agentPath(agentId, 'history'), { items: [] });
@@ -223,5 +283,5 @@ export function createFileAgentStore(options = {}) {
     return rows.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
   }
 
-  return { root, saveAgentConfig, getAgentConfig, listAgents, loadHistory, appendHistory, createTask, updateTask, getTask, listTasks };
+  return { root, saveAgentConfig, getAgentConfig, listAgents, saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig, loadHistory, appendHistory, createTask, updateTask, getTask, listTasks };
 }

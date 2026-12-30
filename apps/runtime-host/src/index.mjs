@@ -242,7 +242,9 @@ export function createRuntimeHost(options = {}) {
     system,
     server,
     handle,
-    listen: () => new Promise((resolve, reject) => {
+    listen: async () => {
+      await system.initialize?.();
+      return new Promise((resolve, reject) => {
       const onError = (error) => { server.off('listening', onListening); reject(error); };
       const onListening = () => {
         server.off('error', onError);
@@ -251,7 +253,8 @@ export function createRuntimeHost(options = {}) {
       server.once('error', onError);
       server.once('listening', onListening);
       server.listen(port, host);
-    }),
+      });
+    },
     close: async () => {
       if (server.listening) await new Promise((resolve, reject) =>
         server.close((error) => error ? reject(error) : resolve())
