@@ -51,7 +51,7 @@ test('validates remote MCP URLs and exact hostname allowlists', () => {
   assert.throws(() => validateMcpServerConfig(config(), { allowedRemoteHosts: [] }), /not in the administrator allowlist/);
   assert.throws(() => validateMcpServerConfig(config({ remote: { url: 'http://mcp.example.test/mcp' } }), { allowedRemoteHosts: ['mcp.example.test'] }), /must use HTTPS/);
   assert.throws(() => validateMcpServerConfig(config({ remote: { url: 'https://user:pass@mcp.example.test/mcp' } }), { allowedRemoteHosts: ['mcp.example.test'] }), /credentials/);
-  assert.throws(() => validateMcpServerConfig(config({ remote: { url: 'https://127.0.0.1/mcp' } }), { allowedRemoteHosts: ['127.0.0.1'] }), /IP literals/);
+  assert.throws(() => validateMcpServerConfig(config({ remote: { url: 'https://203.0.113.1/mcp' } }), { allowedRemoteHosts: ['203.0.113.1'] }), /IP literals/);
   assert.doesNotThrow(() => validateMcpServerConfig(config(), { allowedRemoteHosts: ['mcp.example.test'] }));
 });
 
@@ -61,7 +61,7 @@ test('refuses host-launched stdio servers unless explicitly trusted', () => {
     stdio: { command: '/usr/bin/node', args: ['/opt/mcp/server.mjs'] },
     agentAccess: { 'agent-a': { tools: [], resources: [], prompts: [], resourceTemplates: [] } }
   };
-  assert.throws(() => validateMcpServerConfig(base), /trust acknowledgement/);
+  assert.throws(() => validateMcpServerConfig(base), /acknowledgement/);
   assert.throws(() => validateMcpServerConfig({
     ...base, stdio: { ...base.stdio, command: 'node', trustAcknowledged: true, executionBoundary: 'trusted-host' }
   }), /absolute/);
@@ -113,7 +113,7 @@ test('blocks tool/resource/prompt operations outside the agent allowlist', async
 test('calls MCP tools and returns structured call metadata without logging arguments', async () => {
   const audit = [];
   const { factory } = createFakeFactory();
-  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'], onAudit: async (event) => audit.push(event) });
+  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'], authorizeTool: async () => true, onAudit: async (event) => audit.push(event) });
   supervisor.addServer(config());
   await supervisor.connect('demo-server', 'agent-a');
   const result = await supervisor.invokeTool('demo-server', 'agent-a', 'read_status', { secret: 'do-not-log' });
@@ -159,7 +159,7 @@ test('supports reconnect, health, enable/disable, and removal', async () => {
   assert.equal(supervisor.health('demo-server', 'agent-a').status, 'connected');
   await supervisor.setEnabled('demo-server', false);
   assert.equal(supervisor.health('demo-server', 'agent-a').status, 'disconnected');
-  assert.equal(supervisor.removeServer('demo-server'), true);
+  assert.equal(await supervisor.removeServer('demo-server'), true);
   assert.equal(supervisor.listServers().length, 0);
 });
 
@@ -196,4 +196,22 @@ test('MCP tools default to sensitive and approval-required unless explicitly cla
   const discovered = supervisor.discover('demo-server', 'agent-a');
   assert.equal(discovered.tools[0].policy.level, 'sensitive-operation');
   assert.equal(discovered.tools[0].policy.requiresApproval, true);
+});
+
+test('local loopback HTTP MCP servers require explicit trust acknowledgement', () => {
+  const localConfig = config({
+    remote: { url: 'http://127.0.0.1:8080/mcp', auth: { mode: 'none' } }
+  });
+  assert.throws(() => validateMcpServerConfig(localConfig), /trust acknowledgement/);
+  assert.doesNotThrow(() => validateMcpServerConfig({
+    ...localConfig,
+    remote: { ...localConfig.remote, trustAcknowledged: true }
+  }));
+});
+
+test('remote MCP URLs reject query strings so credentials cannot be smuggled in URLs', () => {
+  const queryConfig = config({
+    remote: { url: 'https://mcp.example.test/mcp?access_token=secret' }
+  });
+  assert.throws(() => validateMcpServerConfig(queryConfig, { allowedRemoteHosts: ['mcp.example.test'] }), /query strings/);
 });
