@@ -11,3 +11,8 @@
 | D-007 | Tool registry/MCP separate from desktop lifecycle | Accepted | Permission and extension boundaries |
 | D-008 | TypeScript/Node, React/Vite later, SQLite initially | Accepted | Align with donor without unnecessary migration |
 | D-009 | Container POC is trusted-local only | Accepted | Docker containers share host kernel |
+
+| D-010 | Model-facing function names use provider-safe aliases | Accepted | Internal dotted IDs remain stable while Responses API names use a portable character set |
+| D-011 | Playwright attaches to Chromium in each desktop through loopback CDP | Accepted | Reuses the per-agent browser profile; host Playwright is only a control client |
+| D-012 | Browser network access is default-deny and exact-host allowlisted | Accepted | Host-controlled destination policy; the model cannot widen the allowlist |
+| D-013 | Browser navigation/click/fill require human approval | Accepted | External navigation and state-changing DOM actions are consequential operations |
