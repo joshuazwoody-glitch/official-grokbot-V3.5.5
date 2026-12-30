@@ -1,0 +1,355 @@
+import http from 'node:http';
+import { execFile as execFileCallback } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const execFile = promisify(execFileCallback);
+const DEFAULT_IMAGE = 'grokbot-desktop:dev';
+const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const DESKTOP_ID = /^[0-9a-f-]{36}$/i;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+const MAX_BODY = 16 * 1024;
+
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function runDocker(args, timeoutMs = 120_000) {
+  if (!Array.isArray(args) || args.some((value) => typeof value !== 'string')) {
+    throw new TypeError('Docker arguments must be an array of strings');
+  }
+  try {
+    const result = await execFile('docker', args, {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+      shell: false
+    });
+    return { stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  } catch (error) {
+    const detail = [error?.stderr, error?.stdout, error?.message]
+      .filter(Boolean).join('\n').slice(-4000);
+    const wrapped = new Error(detail || 'Docker command failed');
+    wrapped.code = error?.code;
+    throw wrapped;
+  }
+}
+
+function safeRecord(record) {
+  return {
+    id: record.id,
+    agentId: record.agentId,
+    container: record.container,
+    network: record.network,
+    volume: record.volume,
+    viewerPort: record.viewerPort,
+    image: record.image,
+    status: record.status,
+    createdAt: record.createdAt,
+    viewerUrl: `http://127.0.0.1:${record.viewerPort}/vnc.html?autoconnect=true&resize=scale`
+  };
+}
+
+export function buildRunArgs(record) {
+  return [
+    'run', '--detach', '--init',
+    '--name', record.container,
+    '--network', record.network,
+    '--label', 'com.grokbot.managed=true',
+    '--label', `com.grokbot.desktop-id=${record.id}`,
+    '--label', `com.grokbot.agent-id=${record.agentId}`,
+    '--restart', 'unless-stopped',
+    '--user', '10001:10001',
+    '--read-only',
+    '--tmpfs', '/tmp:rw,nosuid,nodev,uid=10001,gid=10001,mode=1777,size=512m',
+    '--tmpfs', '/run:rw,nosuid,nodev,uid=10001,gid=10001,mode=755,size=64m',
+    '--mount', `type=volume,src=${record.volume},dst=/home/grokbot`,
+    '--publish', `127.0.0.1:${record.viewerPort}:6080`,
+    '--memory', '2g',
+    '--cpus', '2',
+    '--pids-limit', '256',
+    '--shm-size', '512m',
+    '--cap-drop', 'ALL',
+    '--security-opt', 'no-new-privileges:true',
+    record.image
+  ];
+}
+
+async function readBody(request) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY) throw new HttpError(413, 'Request body is too large');
+    chunks.push(chunk);
+  }
+  if (!bytes) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'Request body must be valid JSON');
+  }
+}
+
+function sendJson(response, status, body) {
+  const payload = JSON.stringify(body);
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff'
+  });
+  response.end(payload);
+}
+
+function isAuthorized(request, token) {
+  const header = request.headers.authorization ?? '';
+  const prefix = 'Bearer ';
+  if (!header.startsWith(prefix)) return false;
+  const actual = Buffer.from(header.slice(prefix.length));
+  const expected = Buffer.from(token);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function dockerName(id, suffix) {
+  return `grokbot-${id.replaceAll('-', '').slice(0, 16)}-${suffix}`;
+}
+
+function notFoundError(error) {
+  return /no such (container|network|volume)|not found|does not exist/i.test(String(error?.message ?? error));
+}
+
+export async function createDesktopManager(options = {}) {
+  const token = options.token ?? process.env.GROKBOT_DESKTOP_TOKEN;
+  if (typeof token !== 'string' || token.length < 32) {
+    throw new Error('GROKBOT_DESKTOP_TOKEN must be set to a random value of at least 32 characters');
+  }
+  const docker = options.dockerRunner ?? runDocker;
+  const image = options.image ?? process.env.GROKBOT_DESKTOP_IMAGE ?? DEFAULT_IMAGE;
+  const dataDir = path.resolve(options.dataDir ?? process.env.GROKBOT_DESKTOP_DATA ?? './data');
+  const storePath = path.join(dataDir, 'desktops.json');
+  const portStart = Number(options.viewerPortStart ?? process.env.GROKBOT_VIEWER_PORT_START ?? 16000);
+  const portEnd = Number(options.viewerPortEnd ?? process.env.GROKBOT_VIEWER_PORT_END ?? 16100);
+  const allowedOrigins = new Set(options.allowedOrigins ?? (process.env.GROKBOT_ALLOWED_ORIGINS ?? '')
+    .split(',').map((x) => x.trim()).filter(Boolean));
+
+  if (!Number.isInteger(portStart) || !Number.isInteger(portEnd) || portStart < 1024 || portEnd < portStart || portEnd - portStart > 1000) {
+    throw new Error('Viewer port range must be a bounded range of valid unprivileged ports');
+  }
+
+  let records = [];
+  let mutationQueue = Promise.resolve();
+
+  const exclusive = (work) => {
+    const next = mutationQueue.then(work, work);
+    mutationQueue = next.catch(() => {});
+    return next;
+  };
+
+  async function persist() {
+    await fs.mkdir(dataDir, { recursive: true });
+    const temp = `${storePath}.${process.pid}.tmp`;
+    await fs.writeFile(temp, JSON.stringify({ version: 1, desktops: records }, null, 2), { mode: 0o600 });
+    await fs.rename(temp, storePath);
+  }
+
+  await fs.mkdir(dataDir, { recursive: true });
+  try {
+    const saved = JSON.parse(await fs.readFile(storePath, 'utf8'));
+    if (saved?.version === 1 && Array.isArray(saved.desktops)) {
+      records = saved.desktops.filter((r) =>
+        r && DESKTOP_ID.test(r.id) && AGENT_ID.test(r.agentId) &&
+        typeof r.container === 'string' && typeof r.network === 'string' &&
+        typeof r.volume === 'string' && Number.isInteger(r.viewerPort) &&
+        typeof r.image === 'string' && typeof r.createdAt === 'string'
+      ).map((r) => ({ ...r, status: 'unknown' }));
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new Error(`Cannot read desktop state file: ${error.message}`);
+  }
+
+  function findPort() {
+    const used = new Set(records.map((r) => r.viewerPort));
+    for (let port = portStart; port <= portEnd; port++) {
+      if (!used.has(port)) return port;
+    }
+    throw new HttpError(503, 'No viewer ports are available; stop or delete an unused desktop');
+  }
+
+  async function createDesktop(agentId) {
+    if (!AGENT_ID.test(agentId)) throw new HttpError(400, 'agentId must be 1-64 safe identifier characters');
+    if (records.some((r) => r.agentId === agentId)) throw new HttpError(409, 'This agent already has a registered desktop');
+
+    const id = randomUUID();
+    const record = {
+      id,
+      agentId,
+      container: dockerName(id, 'desktop'),
+      network: dockerName(id, 'net'),
+      volume: dockerName(id, 'home'),
+      viewerPort: findPort(),
+      image,
+      status: 'creating',
+      createdAt: new Date().toISOString()
+    };
+    let networkCreated = false;
+    let volumeCreated = false;
+    try {
+      await docker(['network', 'create', '--driver', 'bridge', '--label', 'com.grokbot.managed=true', record.network], 60_000);
+      networkCreated = true;
+      await docker(['volume', 'create', '--label', 'com.grokbot.managed=true', record.volume], 60_000);
+      volumeCreated = true;
+      await docker(buildRunArgs(record), 180_000);
+      record.status = 'running';
+      records.push(record);
+      await persist();
+      return safeRecord(record);
+    } catch (error) {
+      try { await docker(['container', 'rm', '--force', record.container], 30_000); } catch {}
+      if (networkCreated) try { await docker(['network', 'rm', record.network], 30_000); } catch {}
+      if (volumeCreated) try { await docker(['volume', 'rm', record.volume], 30_000); } catch {}
+      throw new HttpError(502, `Could not create desktop: ${String(error?.message ?? error).slice(0, 1000)}`);
+    }
+  }
+
+  function findDesktop(id) {
+    if (!DESKTOP_ID.test(id)) throw new HttpError(400, 'Invalid desktop ID');
+    const record = records.find((r) => r.id === id);
+    if (!record) throw new HttpError(404, 'Desktop not found');
+    return record;
+  }
+
+  async function startDesktop(id) {
+    const record = findDesktop(id);
+    try {
+      await docker(['container', 'start', record.container], 60_000);
+      record.status = 'running';
+      await persist();
+      return safeRecord(record);
+    } catch (error) {
+      throw new HttpError(502, `Could not start desktop: ${String(error?.message ?? error).slice(0, 800)}`);
+    }
+  }
+
+  async function stopDesktop(id) {
+    const record = findDesktop(id);
+    try {
+      await docker(['container', 'stop', '--time', '10', record.container], 30_000);
+      record.status = 'stopped';
+      await persist();
+      return safeRecord(record);
+    } catch (error) {
+      throw new HttpError(502, `Could not stop desktop: ${String(error?.message ?? error).slice(0, 800)}`);
+    }
+  }
+
+  async function deleteDesktop(id) {
+    const record = findDesktop(id);
+    const cleanupErrors = [];
+    for (const args of [
+      ['container', 'rm', '--force', record.container],
+      ['network', 'rm', record.network],
+      ['volume', 'rm', record.volume]
+    ]) {
+      try {
+        await docker(args, 60_000);
+      } catch (error) {
+        if (!notFoundError(error)) cleanupErrors.push(String(error?.message ?? error));
+      }
+    }
+    if (cleanupErrors.length) {
+      record.status = 'cleanup-error';
+      await persist();
+      throw new HttpError(502, `Desktop cleanup incomplete: ${cleanupErrors.join('; ').slice(0, 800)}`);
+    }
+    records = records.filter((r) => r.id !== id);
+    await persist();
+    return { ok: true, deletedId: id };
+  }
+
+  async function handle(request, response) {
+    try {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      if (request.method === 'GET' && url.pathname === '/health') {
+        return sendJson(response, 200, { ok: true, service: 'grokbot-desktop-manager', version: 1 });
+      }
+
+      const origin = request.headers.origin;
+      if (origin && !allowedOrigins.has(origin)) throw new HttpError(403, 'Origin is not allowed');
+      if (!isAuthorized(request, token)) throw new HttpError(401, 'Bearer token required');
+
+      if (request.method === 'GET' && url.pathname === '/desktops') {
+        return sendJson(response, 200, { desktops: records.map(safeRecord) });
+      }
+      if (request.method === 'POST' && url.pathname === '/desktops') {
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            Object.keys(body).some((key) => key !== 'agentId') ||
+            typeof body.agentId !== 'string') {
+          throw new HttpError(400, 'Expected JSON body containing only agentId');
+        }
+        const created = await exclusive(() => createDesktop(body.agentId));
+        return sendJson(response, 201, created);
+      }
+
+      const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop))?$/);
+      if (match) {
+        const id = decodeURIComponent(match[1]);
+        const action = match[2] ?? null;
+        if (request.method === 'GET' && !action) return sendJson(response, 200, safeRecord(findDesktop(id)));
+        if (request.method === 'POST' && action === 'start') {
+          return sendJson(response, 200, await exclusive(() => startDesktop(id)));
+        }
+        if (request.method === 'POST' && action === 'stop') {
+          return sendJson(response, 200, await exclusive(() => stopDesktop(id)));
+        }
+        if (request.method === 'DELETE' && !action) {
+          return sendJson(response, 200, await exclusive(() => deleteDesktop(id)));
+        }
+      }
+      throw new HttpError(404, 'Route not found');
+    } catch (error) {
+      const status = Number.isInteger(error?.status) ? error.status : 500;
+      const message = status === 500 ? 'Internal desktop manager error' : String(error.message);
+      if (!response.headersSent) sendJson(response, status, { ok: false, error: message });
+      else response.destroy();
+    }
+  }
+
+  return {
+    handle,
+    getDesktops: () => records.map(safeRecord),
+    close: async () => {}
+  };
+}
+
+async function main() {
+  const host = process.env.GROKBOT_DESKTOP_HOST ?? '127.0.0.1';
+  if (!LOOPBACK_HOSTS.has(host)) throw new Error('Desktop manager host must be loopback-only');
+  const port = Number(process.env.GROKBOT_DESKTOP_MANAGER_PORT ?? 8890);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid manager port');
+
+  const manager = await createDesktopManager();
+  const server = http.createServer((request, response) => { void manager.handle(request, response); });
+  server.listen(port, host, () => {
+    console.log(`[grokbot] desktop manager listening on http://${host}:${port}`);
+  });
+  const shutdown = () => server.close(() => process.exit(0));
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+const thisFile = fileURLToPath(import.meta.url);
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === pathToFileURL(thisFile).href) {
+  main().catch((error) => {
+    console.error(`[grokbot] desktop manager failed: ${error.message}`);
+    process.exitCode = 1;
+  });
+}
