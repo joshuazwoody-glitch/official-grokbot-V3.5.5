@@ -340,6 +340,18 @@ export async function createDesktopManager(options = {}) {
     }
   }
 
+  async function restartDesktop(id) {
+    const record = findDesktop(id);
+    try {
+      await docker(['container', 'restart', '--time', '10', record.container], 60_000);
+      record.status = 'running';
+      await persist();
+      return safeRecord(record);
+    } catch (error) {
+      throw new HttpError(502, `Could not restart desktop: ${String(error?.message ?? error).slice(0, 800)}`);
+    }
+  }
+
   async function deleteDesktop(id) {
     const record = findDesktop(id);
     const cleanupErrors = [];
@@ -401,7 +413,7 @@ export async function createDesktopManager(options = {}) {
         return sendJson(response, 201, created);
       }
 
-      const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop|screenshot|actions\/click|actions\/type|actions\/key|actions\/scroll))?$/);
+      const match = url.pathname.match(/^\\/desktops\\/([^/]+)(?:\\/(start|stop|restart|screenshot|actions\\/click|actions\\/double-click|actions\\/move|actions\\/type|actions\\/key|actions\\/scroll))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         const action = match[2] ?? null;
@@ -411,6 +423,9 @@ export async function createDesktopManager(options = {}) {
         }
         if (request.method === 'POST' && action === 'stop') {
           return sendJson(response, 200, await exclusive(() => stopDesktop(id)));
+        }
+        if (request.method === 'POST' && action === 'restart') {
+          return sendJson(response, 200, await exclusive(() => restartDesktop(id)));
         }
         if (request.method === 'DELETE' && !action) {
           return sendJson(response, 200, await exclusive(() => deleteDesktop(id)));
@@ -444,14 +459,26 @@ export async function createDesktopManager(options = {}) {
           }
           const body = await readBody(request);
           const commands = [];
-          if (action === 'actions/click') {
+          if (action === 'actions/click' || action === 'actions/double-click') {
             if (!body || Object.keys(body).some((key) => !['x', 'y', 'button'].includes(key)) ||
                 !Number.isInteger(body.x) || !Number.isInteger(body.y) ||
                 body.x < 0 || body.x > 4095 || body.y < 0 || body.y > 4095 ||
                 ![1, 2, 3].includes(body.button)) {
               throw new HttpError(400, 'Click requires integer x/y coordinates from 0-4095 and button 1, 2, or 3');
             }
-            commands.push(['xdotool', 'mousemove', String(body.x), String(body.y), 'click', String(body.button)]);
+            commands.push(['xdotool', 'mousemove', String(body.x), String(body.y)]);
+            if (action === 'actions/double-click') {
+              commands.push(['xdotool', 'click', '--repeat', '2', '--delay', '100', String(body.button)]);
+            } else {
+              commands.push(['xdotool', 'click', String(body.button)]);
+            }
+          } else if (action === 'actions/move') {
+            if (!body || Object.keys(body).some((key) => !['x', 'y'].includes(key)) ||
+                !Number.isInteger(body.x) || !Number.isInteger(body.y) ||
+                body.x < 0 || body.x > 4095 || body.y < 0 || body.y > 4095) {
+              throw new HttpError(400, 'Move requires integer x/y coordinates from 0-4095');
+            }
+            commands.push(['xdotool', 'mousemove', String(body.x), String(body.y)]);
           } else if (action === 'actions/type') {
             if (!body || Object.keys(body).some((key) => key !== 'text') ||
                 typeof body.text !== 'string' || body.text.length < 1 || body.text.length > 4000) {
@@ -505,8 +532,8 @@ export async function createDesktopManager(options = {}) {
         }
         const body = await readBody(request);
         if (!body || typeof body !== 'object' || Array.isArray(body) ||
-            Object.keys(body).some((key) => !['operation', 'path', 'content', 'query'].includes(key)) ||
-            !['list', 'stat', 'read', 'write', 'mkdir', 'delete', 'search'].includes(body.operation)) {
+            Object.keys(body).some((key) => !['operation', 'path', 'content'].includes(key)) ||
+            !['list', 'stat', 'read', 'write', 'mkdir', 'delete'].includes(body.operation)) {
           throw new HttpError(400, 'Filesystem request requires operation and optional relative path/content');
         }
         if (body.path !== undefined && (typeof body.path !== 'string' || body.path.length > 1024)) {
@@ -518,19 +545,11 @@ export async function createDesktopManager(options = {}) {
         if (body.operation !== 'write' && body.content !== undefined) {
           throw new HttpError(400, 'content is only accepted for write operations');
         }
-        if (body.operation === 'search' &&
-            (typeof body.query !== 'string' || body.query.length < 1 || body.query.length > 256)) {
-          throw new HttpError(400, 'search requires a query between 1 and 256 characters');
-        }
-        if (body.operation !== 'search' && body.query !== undefined) {
-          throw new HttpError(400, 'query is only accepted for search operations');
-        }
         try {
           const result = await dockerJson(desktop.container, {
             operation: body.operation,
             path: body.path ?? '.',
-            ...(body.content !== undefined ? { content: body.content } : {}),
-            ...(body.query !== undefined ? { query: body.query } : {})
+            ...(body.content !== undefined ? { content: body.content } : {})
           });
           return sendJson(response, 200, result);
         } catch (error) {
