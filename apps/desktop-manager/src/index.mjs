@@ -401,7 +401,7 @@ export async function createDesktopManager(options = {}) {
         return sendJson(response, 201, created);
       }
 
-      const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop|screenshot|actions\/click|actions\/type|actions\/key))?$/);
+      const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop|screenshot|actions\/click|actions\/type|actions\/key|actions\/scroll))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         const action = match[2] ?? null;
@@ -443,7 +443,7 @@ export async function createDesktopManager(options = {}) {
             throw new HttpError(403, 'Agent is not assigned to this desktop');
           }
           const body = await readBody(request);
-          let command;
+          const commands = [];
           if (action === 'actions/click') {
             if (!body || Object.keys(body).some((key) => !['x', 'y', 'button'].includes(key)) ||
                 !Number.isInteger(body.x) || !Number.isInteger(body.y) ||
@@ -451,14 +451,14 @@ export async function createDesktopManager(options = {}) {
                 ![1, 2, 3].includes(body.button)) {
               throw new HttpError(400, 'Click requires integer x/y coordinates from 0-4095 and button 1, 2, or 3');
             }
-            command = ['xdotool', 'mousemove', String(body.x), String(body.y), 'click', String(body.button)];
+            commands.push(['xdotool', 'mousemove', String(body.x), String(body.y), 'click', String(body.button)]);
           } else if (action === 'actions/type') {
             if (!body || Object.keys(body).some((key) => key !== 'text') ||
                 typeof body.text !== 'string' || body.text.length < 1 || body.text.length > 4000) {
               throw new HttpError(400, 'Type action requires text between 1 and 4000 characters');
             }
-            command = ['xdotool', 'type', '--clearmodifiers', '--delay', '1', '--', body.text];
-          } else {
+            commands.push(['xdotool', 'type', '--clearmodifiers', '--delay', '1', '--', body.text]);
+          } else if (action === 'actions/key') {
             const keyParts = typeof body?.keys === 'string' ? body.keys.split('+') : [];
             if (!body || Object.keys(body).some((key) => key !== 'keys') ||
                 typeof body.keys !== 'string' || body.keys.length > 64 ||
@@ -466,9 +466,33 @@ export async function createDesktopManager(options = {}) {
                 keyParts.some((part) => !/^[A-Za-z0-9_]{1,32}$/.test(part))) {
               throw new HttpError(400, 'Key action requires a safe key name or combination');
             }
-            command = ['xdotool', 'key', '--clearmodifiers', body.keys];
+            commands.push(['xdotool', 'key', '--clearmodifiers', body.keys]);
+          } else if (action === 'actions/scroll') {
+            const allowed = ['x', 'y', 'deltaX', 'deltaY'];
+            const deltaX = body?.deltaX ?? 0;
+            const deltaY = body?.deltaY ?? 0;
+            if (!body || Object.keys(body).some((key) => !allowed.includes(key)) ||
+                !Number.isInteger(deltaX) || !Number.isInteger(deltaY) ||
+                Math.abs(deltaX) > 2000 || Math.abs(deltaY) > 2000 ||
+                (deltaX === 0 && deltaY === 0) ||
+                ((body.x === undefined) !== (body.y === undefined)) ||
+                (body.x !== undefined && (!Number.isInteger(body.x) || body.x < 0 || body.x > 4095 ||
+                  !Number.isInteger(body.y) || body.y < 0 || body.y > 4095))) {
+              throw new HttpError(400, 'Scroll requires deltaX/deltaY between -2000 and 2000; optional x/y must be valid paired coordinates');
+            }
+            if (body.x !== undefined) commands.push(['xdotool', 'mousemove', String(body.x), String(body.y)]);
+            if (deltaY !== 0) {
+              const ticks = Math.min(20, Math.max(1, Math.ceil(Math.abs(deltaY) / 100)));
+              commands.push(['xdotool', 'click', '--repeat', String(ticks), '--delay', '50', deltaY < 0 ? '4' : '5']);
+            }
+            if (deltaX !== 0) {
+              const ticks = Math.min(20, Math.max(1, Math.ceil(Math.abs(deltaX) / 100)));
+              commands.push(['xdotool', 'click', '--repeat', String(ticks), '--delay', '50', deltaX < 0 ? '6' : '7']);
+            }
           }
-          await docker(['container', 'exec', desktop.container, ...command], 15_000);
+          for (const command of commands) {
+            await docker(['container', 'exec', desktop.container, ...command], 15_000);
+          }
           return sendJson(response, 200, { ok: true, action, agentId: desktop.agentId });
         }
       }

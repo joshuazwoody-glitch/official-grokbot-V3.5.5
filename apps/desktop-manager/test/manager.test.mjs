@@ -276,7 +276,8 @@ test('agent-scoped click, type and key actions validate input and use fixed comm
   for (const [action, body] of [
     ['click', { x: 120, y: 80, button: 1 }],
     ['type', { text: 'hello from grokbot' }],
-    ['key', { keys: 'ctrl+l' }]
+    ['key', { keys: 'ctrl+l' }],
+    ['scroll', { x: 120, y: 90, deltaX: 120, deltaY: -240 }]
   ]) {
     const result = await request(`/desktops/${desktop.id}/actions/${action}`, {
       method: 'POST', headers, body: JSON.stringify(body)
@@ -285,11 +286,51 @@ test('agent-scoped click, type and key actions validate input and use fixed comm
   }
 
   const execCalls = calls.filter((args) => args[0] === 'container' && args[1] === 'exec');
-  assert.equal(execCalls.length, 3);
+  assert.equal(execCalls.length, 6);
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('mousemove')));
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('type')));
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('key')));
+  assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('4')));
+  assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('7')));
   assert.ok(execCalls.every((args) => !args.includes('-c')));
+});
+
+test('desktop scroll validates bounds and enforces per-agent ownership', async (t) => {
+  const { request, calls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const headers = { ...auth, 'x-grokbot-agent': 'agent-scroll' };
+  const created = await request('/desktops', {
+    method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'agent-scroll' })
+  });
+  const desktop = await created.json();
+
+  const invalidZero = await request(`/desktops/${desktop.id}/actions/scroll`, {
+    method: 'POST', headers, body: JSON.stringify({ deltaX: 0, deltaY: 0 })
+  });
+  assert.equal(invalidZero.status, 400);
+  const invalidRange = await request(`/desktops/${desktop.id}/actions/scroll`, {
+    method: 'POST', headers, body: JSON.stringify({ deltaX: 0, deltaY: 2500 })
+  });
+  assert.equal(invalidRange.status, 400);
+  const invalidPair = await request(`/desktops/${desktop.id}/actions/scroll`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 20, deltaX: 0, deltaY: 100 })
+  });
+  assert.equal(invalidPair.status, 400);
+
+  const denied = await request(`/desktops/${desktop.id}/actions/scroll`, {
+    method: 'POST', headers: { ...headers, 'x-grokbot-agent': 'agent-other' },
+    body: JSON.stringify({ deltaX: 0, deltaY: 100 })
+  });
+  assert.equal(denied.status, 403);
+
+  const valid = await request(`/desktops/${desktop.id}/actions/scroll`, {
+    method: 'POST', headers, body: JSON.stringify({ x: 30, y: 40, deltaX: -150, deltaY: 180 })
+  });
+  assert.equal(valid.status, 200);
+  const scrollCalls = calls.filter((args) => args.includes('xdotool'));
+  assert.ok(scrollCalls.some((args) => args.includes('mousemove') && args.includes('30') && args.includes('40')));
+  assert.ok(scrollCalls.some((args) => args.includes('6')));
+  assert.ok(scrollCalls.some((args) => args.includes('5')));
 });
 
 test('filesystem API is restricted to the assigned agent and fixed workspace operations', async (t) => {
