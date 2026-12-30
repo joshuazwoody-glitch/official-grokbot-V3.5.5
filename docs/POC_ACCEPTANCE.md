@@ -24,6 +24,8 @@ Authenticated local HTTP client:
 - GET /desktops — list.
 - GET /desktops/{id} — inspect manager state.
 - POST /desktops/{id}/stop and /start.
+- GET /desktops/{id}/screenshot with X-GrokBot-Agent set to the assigned agent ID — returns PNG bytes.
+- POST /desktops/{id}/actions/click with x, y, button; /actions/type with text; /actions/key with a key name/combination. Each requires the matching X-GrokBot-Agent.
 - DELETE /desktops/{id} — delete its container, network and home volume.
 
 Open the returned loopback-only noVNC URL on the Docker host. Confirm XFCE loads and Chromium can be started from the desktop menu.
