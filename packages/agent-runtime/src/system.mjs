@@ -131,7 +131,7 @@ export function createGrokBotSystem(options = {}) {
       }
     }
     if (previousConfig?.allowDesktopControl === true && safeConfig.allowDesktopControl !== true) {
-      for (const toolId of ['desktop.click', 'desktop.type', 'desktop.key', 'desktop.scroll']) {
+      for (const toolId of ['desktop.click', 'desktop.doubleClick', 'desktop.move', 'desktop.type', 'desktop.key', 'desktop.scroll']) {
         registry.revokeAgentTool(agentId, toolId);
       }
     }
