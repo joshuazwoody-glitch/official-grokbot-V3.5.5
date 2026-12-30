@@ -113,7 +113,7 @@ export function createMcpRegistryBridge({ registry, supervisor }) {
       const descriptor = {
         id,
         name: 'MCP ' + serverId + ': ' + tool.name,
-        description: String(tool.description ?? 'MCP tool').slice(0, 4000),
+        description: String(tool.description || 'MCP tool').trim().slice(0, 4000) || 'MCP tool',
         version,
         category: 'integration',
         inputSchema,

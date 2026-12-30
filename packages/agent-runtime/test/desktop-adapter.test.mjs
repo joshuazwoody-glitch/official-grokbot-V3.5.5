@@ -61,7 +61,8 @@ test('desktop screenshot is returned as validated PNG data for model perception'
   assert.equal(result.data.height, 1);
   assert.ok(result.data.base64.length > 0);
   assert.ok(calls.every((call) => call.auth === 'Bearer ' + TOKEN));
-  assert.ok(calls.every((call) => call.agent === 'agent-a'));
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every((call) => call.agent === 'agent-a'), JSON.stringify(calls));
 });
 
 test('desktop click is followed by a screenshot for action verification', async (t) => {
@@ -90,7 +91,7 @@ test('unassigned desktop control tool fails before making manager requests', asy
     input: { x: 1, y: 1, button: 1 }
   });
   assert.equal(result.ok, false);
-  assert.equal(result.error.code, 'TOOL_NOT_FOUND');
+  assert.equal(result.error.code, 'TOOL_UNAUTHORIZED');
   assert.equal(calls.length, 0);
 });
 

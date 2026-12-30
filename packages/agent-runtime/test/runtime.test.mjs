@@ -157,6 +157,8 @@ test('tool authorization denial is returned to the model and the executor never 
 
 test('unassigned function calls are never passed to registry execution', async (t) => {
   const { store, registry } = await setup(t);
+  registry.register({ descriptor: echoDescriptor, execute: async (input) => ({ message: input.message }) });
+  registry.setAgentPolicy('agent-a', { toolIds: ['core.echo'], scopes: ['echo:read'], maxPermissionLevel: 'read-only' });
   let callCount = 0;
   const model = {
     respond: async (request) => {
