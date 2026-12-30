@@ -11,7 +11,7 @@ const DEFAULT_IMAGE = 'grokbot-desktop:dev';
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const DESKTOP_ID = /^[0-9a-f-]{36}$/i;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1']);
-const MAX_BODY = 160 * 1024;
+export const MAX_BODY_BYTES = 160 * 1024;
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -162,7 +162,7 @@ async function readBody(request) {
   let oversized = false;
   for await (const chunk of request) {
     bytes += chunk.length;
-    if (bytes > MAX_BODY) {
+    if (bytes > MAX_BODY_BYTES) {
       oversized = true;
       chunks.length = 0;
       continue;

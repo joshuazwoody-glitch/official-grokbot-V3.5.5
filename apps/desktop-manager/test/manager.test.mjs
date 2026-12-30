@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createDesktopManager, buildRunArgs } from '../src/index.mjs';
+import { createDesktopManager, buildRunArgs, MAX_BODY_BYTES } from '../src/index.mjs';
 
 const TOKEN = 'test-token-with-at-least-32-characters-long';
 
@@ -185,14 +185,49 @@ test('enforces exact CORS origins and supports authenticated dashboard preflight
   assert.equal(preflight.headers.get('access-control-allow-credentials'), null);
 });
 
-test('rejects oversized JSON bodies', async (t) => {
+function jsonBodyWithExactByteLength(value, targetBytes) {
+  const base = JSON.stringify(value);
+  const baseBytes = Buffer.byteLength(base, 'utf8');
+  if (baseBytes > targetBytes) throw new Error('Target is smaller than the serialized JSON payload');
+  return base + ' '.repeat(targetBytes - baseBytes);
+}
+
+test('accepts valid JSON bodies below and exactly at the configured body-size limit', async (t) => {
+  const { request } = await withServer(t);
+  const headers = { authorization: `Bearer ${TOKEN}` };
+  const below = await request('/desktops', {
+    method: 'POST',
+    headers,
+    body: jsonBodyWithExactByteLength({ agentId: 'agent-below-limit' }, MAX_BODY_BYTES - 1)
+  });
+  assert.equal(below.status, 201);
+
+  const exact = await request('/desktops', {
+    method: 'POST',
+    headers,
+    body: jsonBodyWithExactByteLength({ agentId: 'agent-exact-limit' }, MAX_BODY_BYTES)
+  });
+  assert.equal(exact.status, 201);
+});
+
+test('returns HTTP 413 only when the request body exceeds the configured byte limit', async (t) => {
   const { request } = await withServer(t);
   const response = await request('/desktops', {
     method: 'POST',
     headers: { authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify({ agentId: 'agent-large', padding: 'x'.repeat(20_000) })
+    body: jsonBodyWithExactByteLength({ agentId: 'agent-over-limit' }, MAX_BODY_BYTES + 1)
   });
   assert.equal(response.status, 413);
+});
+
+test('returns HTTP 400 for malformed JSON that is within the configured byte limit', async (t) => {
+  const { request } = await withServer(t);
+  const response = await request('/desktops', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}` },
+    body: '{"agentId":'
+  });
+  assert.equal(response.status, 400);
 });
 
 test('agent-scoped screenshot returns image bytes and blocks other agents', async (t) => {
