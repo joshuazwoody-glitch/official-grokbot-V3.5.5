@@ -11,12 +11,17 @@ const TOKEN = 'test-token-with-at-least-32-characters-long';
 async function withServer(t, options = {}) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-desktop-test-'));
   const calls = [];
+  const binaryCalls = [];
+  const dockerBinaryRunner = async (args) => {
+    binaryCalls.push([...args]);
+    return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  };
   const dockerRunner = async (args) => {
     calls.push([...args]);
     return { stdout: 'ok\n', stderr: '' };
   };
   const manager = await createDesktopManager({
-    dataDir, token: TOKEN, dockerRunner,
+    dataDir, token: TOKEN, dockerRunner, dockerBinaryRunner,
     viewerPortStart: 17000, viewerPortEnd: 17020,
     ...options
   });
@@ -35,7 +40,7 @@ async function withServer(t, options = {}) {
       ...(init.headers ?? {})
     }
   });
-  return { base, calls, request };
+  return { base, calls, binaryCalls, request };
 }
 
 test('health is public but management routes require bearer authentication', async (t) => {
@@ -173,4 +178,66 @@ test('rejects oversized JSON bodies', async (t) => {
     body: JSON.stringify({ agentId: 'agent-large', padding: 'x'.repeat(20_000) })
   });
   assert.equal(response.status, 413);
+});
+
+test('agent-scoped screenshot returns image bytes and blocks other agents', async (t) => {
+  const { request, binaryCalls } = await withServer(t);
+  const headers = { authorization: `Bearer ${TOKEN}` };
+  const created = await request('/desktops', {
+    method: 'POST', headers, body: JSON.stringify({ agentId: 'agent-screen' })
+  });
+  const desktop = await created.json();
+
+  const denied = await request(`/desktops/${desktop.id}/screenshot`, {
+    headers: { ...headers, 'x-grokbot-agent': 'agent-other' }
+  });
+  assert.equal(denied.status, 403);
+
+  const response = await request(`/desktops/${desktop.id}/screenshot`, {
+    headers: { ...headers, 'x-grokbot-agent': 'agent-screen' }
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
+  assert.ok(binaryCalls[0].includes('import'));
+});
+
+test('agent-scoped click, type and key actions validate input and use fixed command arguments', async (t) => {
+  const { request, calls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const headers = { ...auth, 'x-grokbot-agent': 'agent-input' };
+  const created = await request('/desktops', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ agentId: 'agent-input' })
+  });
+  const desktop = await created.json();
+
+  const wrongAgent = await request(`/desktops/${desktop.id}/actions/click`, {
+    method: 'POST', headers: { ...headers, 'x-grokbot-agent': 'agent-other' },
+    body: JSON.stringify({ x: 10, y: 20, button: 1 })
+  });
+  assert.equal(wrongAgent.status, 403);
+
+  const invalid = await request(`/desktops/${desktop.id}/actions/click`, {
+    method: 'POST', headers, body: JSON.stringify({ x: -1, y: 20, button: 1 })
+  });
+  assert.equal(invalid.status, 400);
+
+  for (const [action, body] of [
+    ['click', { x: 120, y: 80, button: 1 }],
+    ['type', { text: 'hello from grokbot' }],
+    ['key', { keys: 'ctrl+l' }]
+  ]) {
+    const result = await request(`/desktops/${desktop.id}/actions/${action}`, {
+      method: 'POST', headers, body: JSON.stringify(body)
+    });
+    assert.equal(result.status, 200, `action ${action} should execute`);
+  }
+
+  const execCalls = calls.filter((args) => args[0] === 'container' && args[1] === 'exec');
+  assert.equal(execCalls.length, 3);
+  assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('mousemove')));
+  assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('type')));
+  assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('key')));
+  assert.ok(execCalls.every((args) => !args.includes('-c')));
 });
