@@ -6,7 +6,7 @@ An open-source, local-first multi-agent desktop automation platform. GrokBot is 
 
 ## Project status
 
-The Phase 0 architecture and donor audit are documented on the feature branch. The Docker desktop POC includes an authenticated lifecycle manager, agent-scoped screenshot/input endpoints, and a Debian/XFCE/noVNC image. GitHub Actions passed 10 desktop tests, 15 registry tests, the image build, and a loopback noVNC/X11 container smoke test on commit 1ccbdd8; live Windows-host checks remain outstanding. See docs/TEST_RESULTS.md. The engineering sequence is:
+The Phase 0 architecture and donor audit are documented on the feature branch. GrokBot now has a Responses API agent loop connected to the permissioned tool registry, persistent agent/task stores, an MCP supervisor bridge, desktop computer-use tools, an authenticated loopback runtime host, and a Playwright adapter attached to Chromium in each desktop. Browser navigation is disabled by default; a host administrator must configure exact allowed hostnames. The browser/CDP additions are awaiting their full CI verification. See docs/TEST_RESULTS.md. The engineering sequence is:
 
 1. Phase 0 — repository audit, architecture, security model, and implementation decisions.
 2. Desktop POC — a local Docker-managed Linux GUI desktop with browser viewing through noVNC.
@@ -14,7 +14,7 @@ The Phase 0 architecture and donor audit are documented on the feature branch. T
 4. Agent runtime — Quinn coordinator, specialist agents, provider routing, persistent task graph, and memory.
 5. Dashboard and Windows packaging.
 
-The first desktop POC is a development prototype, not a hardened multi-tenant or hostile-code execution boundary. Review [SECURITY.md](SECURITY.md) before using it.
+The desktop/browser POC is a trusted-local development prototype, not a hardened multi-tenant or hostile-code execution boundary. Review [SECURITY.md](SECURITY.md) before using it.
 
 ## Chosen project decisions
 
@@ -26,7 +26,7 @@ The first desktop POC is a development prototype, not a hardened multi-tenant or
 
 ## Desktop POC
 
-See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desktop-manager/), and the [POC runbook](docs/POC_ACCEPTANCE.md). The current manager supports create/list/start/stop/delete, agent-scoped PNG screenshots, and click/type/key actions. These APIs are not yet wired into the model agent loop.
+See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desktop-manager/), and the [POC runbook](docs/POC_ACCEPTANCE.md). The desktop tools support create/list/start/stop/delete, agent-scoped screenshots and click/type/key actions through the registry. Browser tools expose tabs, DOM inspection and screenshots; navigation/click/fill are opt-in and approval-gated.
 
 ## Architecture and engineering records
 
@@ -41,7 +41,7 @@ See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desk
 
 ## Development
 
-Requirements for the desktop POC: Node.js >=22.22.3 and Docker with a working Linux-container backend. In the repository root, copy .env.example to .env and replace the placeholder bearer token with a randomly generated secret. Set GROKBOT_ALLOWED_ORIGINS only to exact dashboard origins you control.
+Requirements for the desktop POC: Node.js >=22.22.3 and Docker with a working Linux-container backend. In the repository root, copy .env.example to .env and replace the placeholder bearer token with a randomly generated secret. Set GROKBOT_ALLOWED_ORIGINS only to exact dashboard origins you control. GROKBOT_BROWSER_ALLOWED_HOSTS is empty by default; add exact public hostnames only when the agent needs browser access.
 
 ```powershell
 npm run desktop:test
