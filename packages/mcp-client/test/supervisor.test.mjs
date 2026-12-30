@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
 import {
   createMcpSupervisor, McpError, validateMcpServerConfig
 } from '../src/supervisor.mjs';
@@ -214,4 +217,110 @@ test('remote MCP URLs reject query strings so credentials cannot be smuggled in 
     remote: { url: 'https://mcp.example.test/mcp?access_token=secret' }
   });
   assert.throws(() => validateMcpServerConfig(queryConfig, { allowedRemoteHosts: ['mcp.example.test'] }), /query strings/);
+});
+
+
+test('does not query resources or prompts when a server only advertises tools capability', async () => {
+  const { factory } = createFakeFactory();
+  const wrappedFactory = async (args) => {
+    const connector = await factory(args);
+    connector.client.getServerCapabilities = () => ({ tools: {} });
+    connector.client.listResources = async () => { throw new Error('resources capability was not advertised'); };
+    connector.client.listResourceTemplates = async () => { throw new Error('resources capability was not advertised'); };
+    connector.client.listPrompts = async () => { throw new Error('prompts capability was not advertised'); };
+    return connector;
+  };
+  const supervisor = createMcpSupervisor({
+    connectorFactory: wrappedFactory,
+    allowedRemoteHosts: ['mcp.example.test'],
+    authorizeTool: async () => true
+  });
+  supervisor.addServer(config());
+  await supervisor.connect('demo-server', 'agent-a');
+  const discovered = supervisor.discover('demo-server', 'agent-a');
+  assert.deepEqual(discovered.tools.map((tool) => tool.name), ['read_status']);
+  assert.deepEqual(discovered.resources, []);
+  assert.deepEqual(discovered.resourceTemplates, []);
+  assert.deepEqual(discovered.prompts, []);
+});
+
+test('uses the official SDK client and Streamable HTTP handler for a real protocol tool call', async () => {
+  const server = new McpServer({ name: 'grokbot-sdk-test', version: '1.0.0' });
+  server.registerTool(
+    'echo',
+    {
+      description: 'Echo a message back to the test client',
+      inputSchema: z.object({ message: z.string().min(1) })
+    },
+    async ({ message }) => ({ content: [{ type: 'text', text: 'echo:' + message }] })
+  );
+
+  const handler = createMcpHandler(() => server);
+  const connectorFactory = async () => {
+    const client = new Client(
+      { name: 'grokbot-integration-test', version: '1.0.0' },
+      { versionNegotiation: { mode: 'auto' } }
+    );
+    const transport = new StreamableHTTPClientTransport(
+      new URL('http://test.local/mcp'),
+      { fetch: (url, init) => handler.fetch(new Request(url, init)) }
+    );
+    return {
+      client,
+      transport,
+      close: async () => {
+        await client.close();
+        await handler.close();
+      }
+    };
+  };
+
+  const authorizationRequests = [];
+  const supervisor = createMcpSupervisor({
+    connectorFactory,
+    authorizeTool: async (request) => {
+      authorizationRequests.push(request);
+      return { allowed: true };
+    }
+  });
+  supervisor.addServer({
+    id: 'sdk-server',
+    name: 'Official SDK in-process server',
+    transport: 'streamable-http',
+    remote: {
+      url: 'http://127.0.0.1:19876/mcp',
+      trustAcknowledged: true,
+      auth: { mode: 'none' }
+    },
+    agentAccess: {
+      'agent-sdk': {
+        tools: ['echo'],
+        resources: [],
+        prompts: [],
+        resourceTemplates: [],
+        toolPolicies: {
+          echo: { level: 'read-only', scopes: ['echo:read'], requiresApproval: false }
+        }
+      }
+    }
+  });
+
+  try {
+    const health = await supervisor.connect('sdk-server', 'agent-sdk');
+    assert.equal(health.status, 'connected');
+    const discovered = supervisor.discover('sdk-server', 'agent-sdk');
+    assert.deepEqual(discovered.tools.map((tool) => tool.name), ['echo']);
+    assert.deepEqual(discovered.resources, []);
+    assert.deepEqual(discovered.prompts, []);
+
+    const result = await supervisor.invokeTool('sdk-server', 'agent-sdk', 'echo', { message: 'protocol test' });
+    assert.equal(result.ok, true);
+    assert.equal(result.result.content[0].text, 'echo:protocol test');
+    assert.equal(authorizationRequests.length, 1);
+    assert.equal(authorizationRequests[0].toolId, 'mcp.sdk-server.echo');
+    assert.equal(authorizationRequests[0].permissionLevel, 'read-only');
+    assert.equal(authorizationRequests[0].requiresApproval, false);
+  } finally {
+    await supervisor.removeServer('sdk-server');
+  }
 });

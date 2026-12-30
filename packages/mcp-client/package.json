@@ -9,5 +9,11 @@
   "dependencies": {
     "@modelcontextprotocol/client": "2.6.0"
   },
-  "engines": { "node": ">=22.22.3" }
+  "engines": {
+    "node": ">=22.22.3"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "^4.0.0"
+  }
 }

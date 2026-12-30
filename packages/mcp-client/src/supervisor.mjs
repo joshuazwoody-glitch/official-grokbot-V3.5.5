@@ -318,11 +318,17 @@ export function createMcpSupervisor(options = {}) {
     const session = getSession(serverId, agentId);
     try {
       const requestOptions = { maxTotalTimeout: config.requestTimeoutMs };
+      const capabilities = typeof session.client.getServerCapabilities === 'function'
+        ? session.client.getServerCapabilities()
+        : null;
+      const supports = (name) => capabilities === null || capabilities?.[name] !== undefined;
       const [tools, resources, resourceTemplates, prompts] = await withTimeout(Promise.all([
-        session.client.listTools({}, requestOptions),
-        session.client.listResources({}, requestOptions),
-        session.client.listResourceTemplates?.({}, requestOptions) ?? Promise.resolve({ resourceTemplates: [] }),
-        session.client.listPrompts({}, requestOptions)
+        supports('tools') ? session.client.listTools({}, requestOptions) : Promise.resolve({ tools: [] }),
+        supports('resources') ? session.client.listResources({}, requestOptions) : Promise.resolve({ resources: [] }),
+        supports('resources')
+          ? session.client.listResourceTemplates?.({}, requestOptions) ?? Promise.resolve({ resourceTemplates: [] })
+          : Promise.resolve({ resourceTemplates: [] }),
+        supports('prompts') ? session.client.listPrompts({}, requestOptions) : Promise.resolve({ prompts: [] })
       ]), config.requestTimeoutMs, 'MCP discovery timed out');
       session.tools = tools.tools ?? [];
       session.resources = resources.resources ?? [];
