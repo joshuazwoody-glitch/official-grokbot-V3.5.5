@@ -6,7 +6,7 @@ An open-source, local-first multi-agent desktop automation platform. GrokBot is 
 
 ## Project status
 
-The repository is being bootstrapped. The initial engineering sequence is:
+The Phase 0 architecture and donor audit are documented on the feature branch. The Docker desktop POC now includes an authenticated lifecycle manager and fixed agent-scoped screenshot/input endpoints. Automated and live-host verification are tracked separately in docs/TEST_RESULTS.md. The engineering sequence is:
 
 1. Phase 0 — repository audit, architecture, security model, and implementation decisions.
 2. Desktop POC — a local Docker-managed Linux GUI desktop with browser viewing through noVNC.
@@ -26,7 +26,7 @@ The first desktop POC is a development prototype, not a hardened multi-tenant or
 
 ## Desktop POC
 
-See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desktop-manager/), and the [POC runbook](docs/POC_ACCEPTANCE.md).
+See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desktop-manager/), and the [POC runbook](docs/POC_ACCEPTANCE.md). The current manager supports create/list/start/stop/delete, agent-scoped PNG screenshots, and click/type/key actions. These APIs are not yet wired into the model agent loop.
 
 ## Architecture and engineering records
 
@@ -41,16 +41,15 @@ See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desk
 
 ## Development
 
-Requirements for the desktop POC: Node.js 22+, Docker Engine/Desktop with a working Linux-container backend, and PowerShell 7 or Windows PowerShell for the helper scripts.
+Requirements for the desktop POC: Node.js >=22.22.3 and Docker with a working Linux-container backend. In the repository root, copy .env.example to .env and replace the placeholder bearer token with a randomly generated secret. Set GROKBOT_ALLOWED_ORIGINS only to exact dashboard origins you control.
 
 ```powershell
 npm run desktop:test
 npm run desktop:build
-$env:GROKBOT_DESKTOP_TOKEN = 'use-a-random-secret-at-least-32-characters'
 npm run desktop:manager
 ```
 
-The manager binds to `127.0.0.1` by default. Every management API route except `/health` requires a bearer token. The viewer is only published on a loopback host port.
+The manager binds to `127.0.0.1` by default. Every management API route except `/health` requires a bearer token. The noVNC viewer is published only on a loopback host port. Agent-specific screenshot and input routes additionally require an X-GrokBot-Agent header matching the desktop owner. Do not expose the manager or viewer to a LAN/public network.
 
 ## License
 
