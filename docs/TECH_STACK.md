@@ -9,7 +9,7 @@
 | Persistence | SQLite initially | Local-first with migrations and transactions |
 | Agent orchestration | Persisted task DAG/state machine | Bounded parent/child tasks, budgets, deadlines, retries, approvals and cancellation |
 | Tool validation | JSON Schema plus Zod-compatible validators | Shared inspectable contracts |
-| Browser | Playwright, GUI fallback | Prefer DOM/API automation, retain computer-use fallback |
+| Browser | playwright-core over per-desktop loopback CDP, GUI fallback | DOM automation in the existing Chromium profile; keep screenshots for visual verification |
 | Desktop viewer | noVNC + websockify | Browser-native X11 viewer |
 | Desktop | Docker container per desktop | User-selected first backend |
 | MCP | Official TypeScript SDK | Avoid handwritten partial protocol |
