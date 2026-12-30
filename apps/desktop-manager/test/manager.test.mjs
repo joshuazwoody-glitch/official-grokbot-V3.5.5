@@ -107,10 +107,6 @@ test('persists manager records across manager restart', async (t) => {
   const dockerRunner = async () => ({ stdout: 'ok', stderr: '' });
   const options = { dataDir, token: TOKEN, dockerRunner, viewerPortStart: 17100, viewerPortEnd: 17110 };
   try {
-    const first = await createDesktopManager(options);
-    const record = await first.handle; // Keep factory reference stable; API persistence is tested below.
-    assert.equal(typeof record, 'function');
-    // Rebuild a real API manager and create through HTTP.
     const manager = await createDesktopManager(options);
     const server = http.createServer((req, res) => { void manager.handle(req, res); });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
