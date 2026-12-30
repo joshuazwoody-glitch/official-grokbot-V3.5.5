@@ -373,6 +373,8 @@ export function createToolRegistry(options = {}) {
       toolId,
       toolVersion: version,
       traceId,
+      agentId: request?.agentId ?? null,
+      taskId: request?.taskId ?? null,
       metadata: { startedAt, inputDigest, environment: null }
     };
     let tool;
