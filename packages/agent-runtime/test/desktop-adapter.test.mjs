@@ -73,7 +73,7 @@ test('desktop click is followed by a screenshot for action verification', async 
   adapter.assignAgent('agent-a', { allowDesktopControl: true });
   const result = await registry.invoke({
     toolId: 'desktop.click', version: '1.0.0', agentId: 'agent-a', taskId: 'task-2',
-    input: toolId === 'desktop.double-click' ? { x: 10, y: 20, button: 1 } : { x: 10, y: 20 }
+    input: { x: 10, y: 20, button: 1 }
   });
   assert.equal(result.ok, true);
   assert.equal(result.data.screenshotCaptured, true);
@@ -166,8 +166,11 @@ test('double-click and pointer movement are not discoverable without desktop-con
   adapter.assignAgent('agent-a');
   for (const toolId of ['desktop.double-click', 'desktop.move']) {
     assert.ok(!registry.discover('agent-a').some((tool) => tool.id === toolId));
+    const input = toolId === 'desktop.double-click'
+      ? { x: 10, y: 20, button: 1 }
+      : { x: 10, y: 20 };
     const result = await registry.invoke({
-      toolId, version: '1.0.0', agentId: 'agent-a', input: { x: 10, y: 20, button: 1 }
+      toolId, version: '1.0.0', agentId: 'agent-a', input
     });
     assert.equal(result.ok, false);
     assert.equal(result.error.code, 'TOOL_UNAUTHORIZED');
