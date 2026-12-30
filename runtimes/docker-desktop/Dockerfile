@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates dbus-x11 chromium fonts-liberation \
+      ca-certificates dbus-x11 chromium fonts-liberation imagemagick xdotool \
       novnc websockify x11vnc xvfb x11-utils \
       xfce4 xfce4-terminal xfce4-session \
       tini \
