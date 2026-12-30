@@ -27,5 +27,7 @@ jobs:
           node-version: 22
       - name: Run desktop manager tests
         run: npm run desktop:test
+      - name: Run universal tool registry tests
+        run: npm run tools:test
       - name: Build the desktop image
         run: npm run desktop:build
