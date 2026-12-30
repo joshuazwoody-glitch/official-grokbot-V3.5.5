@@ -165,11 +165,12 @@ test('enforces exact CORS origins and supports authenticated dashboard preflight
     headers: {
       origin: allowedOrigin,
       'access-control-request-method': 'POST',
-      'access-control-request-headers': 'authorization,content-type'
+      'access-control-request-headers': 'authorization,content-type,x-grokbot-agent'
     }
   });
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('access-control-allow-origin'), allowedOrigin);
+  assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /X-GrokBot-Agent/i);
   assert.equal(preflight.headers.get('access-control-allow-credentials'), null);
 });
 

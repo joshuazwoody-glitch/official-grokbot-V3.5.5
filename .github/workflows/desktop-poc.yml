@@ -31,3 +31,5 @@ jobs:
         run: npm run tools:test
       - name: Build the desktop image
         run: npm run desktop:build
+      - name: Launch desktop and smoke-test noVNC
+        run: bash scripts/ci/desktop-smoke.sh
