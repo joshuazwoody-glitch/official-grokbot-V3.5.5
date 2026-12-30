@@ -271,3 +271,59 @@ test('a rejected concurrent call cannot release another invocation active slot',
   release();
   assert.equal((await first).ok, true);
 });
+
+test('sensitive and restricted classifications require explicit approval even for read-level tools', async () => {
+  let approvalCalls = 0;
+  const registry = createToolRegistry({
+    requestApproval: async (request) => {
+      approvalCalls++;
+      return { approved: true, inputDigest: request.inputDigest };
+    }
+  });
+  const descriptor = {
+    ...echoDescriptor,
+    id: 'data.read-sensitive',
+    security: { classification: 'restricted', requiresApproval: false, redactFields: [] }
+  };
+  registry.register({ descriptor, execute: async (input) => ({ message: input.message }) });
+  registry.setAgentPolicy('agent-a', { toolIds: [descriptor.id], scopes: ['task:read'], maxPermissionLevel: 'read-only' });
+  const result = await registry.invoke({
+    toolId: descriptor.id, version: '1.0.0', agentId: 'agent-a',
+    input: { message: 'protected data' }
+  });
+  assert.equal(result.ok, true);
+  assert.equal(approvalCalls, 1);
+});
+
+test('pre-cancelled executions are rejected before the executor runs', async () => {
+  let called = false;
+  const registry = createToolRegistry();
+  const descriptor = { ...echoDescriptor, id: 'core.pre-cancelled' };
+  registry.register({
+    descriptor,
+    execute: async (input) => { called = true; return { message: input.message }; }
+  });
+  registry.setAgentPolicy('agent-a', { toolIds: [descriptor.id], scopes: ['task:read'], maxPermissionLevel: 'read-only' });
+  const controller = new AbortController();
+  controller.abort();
+  const result = await registry.invoke({
+    toolId: descriptor.id, version: '1.0.0', agentId: 'agent-a',
+    input: { message: 'do not run' }, signal: controller.signal
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'TOOL_CANCELLED');
+  assert.equal(called, false);
+});
+
+test('tool categories default to custom and reliability reports latency percentiles', async () => {
+  const registry = setup();
+  const discovered = registry.discover('agent-a');
+  assert.equal(discovered[0].category, 'custom');
+  await registry.invoke({
+    toolId: 'core.echo', version: '1.0.0', agentId: 'agent-a',
+    input: { message: 'measure' }
+  });
+  const metrics = registry.reliability('core.echo', '1.0.0');
+  assert.equal(typeof metrics.p50DurationMs, 'number');
+  assert.equal(typeof metrics.p95DurationMs, 'number');
+});
