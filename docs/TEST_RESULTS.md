@@ -5,16 +5,15 @@ Last updated: 2026-12-30.
 | Test | Status | Evidence |
 |---|---|---|
 | Repository bootstrap | PASS | README commit 75d0c31f75dd6bc04f24c908b64d217364501afd created on main |
-| Feature branch | PASS | phase-0-docs-desktop-poc exists |
+| Feature branch | PASS | `phase-0-docs-desktop-poc` exists |
 | Donor license review | PASS | Free-Grok-Bot LICENSE and THIRD_PARTY_NOTICES inspected |
-| Desktop manager CI tests — run 52786873326 | FAIL | Node v22.24.0: 8/10 passed. Two assertions incorrectly treated the in-container named-volume destination as a host mount and expected executable basename `import` instead of `/usr/bin/import`. |
-| Desktop manager CI tests — run 52787166183 | FAIL | Node v22.24.0: 7/10 passed. The two assertion failures remained because their correction had not yet been included in that run; a third failure exposed the over-escaped key-combination validator rejecting `ctrl+l`. |
-| Follow-up corrections | COMMITTED, NOT YET VERIFIED | Tests now check named-volume semantics and the exact screenshot path; key combinations are split and each token validated independently. |
-| Universal tool registry CI tests | NOT RUN | Skipped because the desktop manager test step failed first |
-| Docker image CI build | NOT RUN | Skipped because the desktop manager test step failed first |
-| Local Docker image build | NOT RUN | No local Docker daemon used in this session |
-| Live desktop/noVNC | NOT RUN | Requires browser on Docker host |
-| Two-desktop isolation/persistence | NOT RUN | Requires Docker host |
+| Earlier CI debugging runs | FAIL, corrected | Runs 52786873326, 52787166183 and 52787287673 exposed incorrect test assertions and an over-escaped key validator; subsequent fixes were verified |
+| Desktop manager tests | PASS | Run 52788142987, commit 1ccbdd8, Node v22.24.0: 10 passed, 0 failed |
+| Universal tool registry tests | PASS | Run 52788142987, commit 1ccbdd8, Node v22.24.0: 15 passed, 0 failed |
+| Docker GUI image build | PASS | Run 52788142987: `docker build -t grokbot-desktop:dev ./runtimes/docker-desktop` completed |
+| Container/noVNC smoke | PASS | Run 52788142987: X11 available, x11vnc running, noVNC page served, host publishing bound to 127.0.0.1, and UID 10001 verified |
+| Interactive browser session on Windows | NOT RUN | Requires the target Windows/Docker host |
+| Two-desktop persistence/isolation on Windows | NOT RUN | Requires the target Windows/Docker host |
 | Windows smoke test | NOT RUN | Requires target Windows environment |
 
-A fresh CI run must verify the follow-up corrections. A failed/cancelled run is never described as passing.
+A successful CI smoke test verifies that the Linux container starts and serves its viewer page. It does not prove an interactive browser session on the target PC. Never change NOT RUN without direct evidence.

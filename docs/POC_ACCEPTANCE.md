@@ -42,4 +42,6 @@ Open the returned loopback-only noVNC URL on the Docker host. Confirm XFCE loads
 - Restart manager; metadata persists and lifecycle commands still work.
 - No credential, host home/repo, or Docker socket is mounted.
 
-Automated tests use a fake Docker runner to validate command construction, state transitions, auth/input controls and resource uniqueness. They do not replace real-host tests.
+GitHub Actions verification on run 52788142987 passed 10 manager tests, 15 registry tests, the Docker image build, and `scripts/ci/desktop-smoke.sh`. The container smoke check verifies X11, x11vnc, the noVNC HTTP page, loopback port publishing, and UID 10001. It is not a substitute for a human opening the viewer and interacting with it on Windows.
+
+Automated manager tests use a fake Docker runner to validate command construction, state transitions, auth/input controls and resource uniqueness. They do not replace real-host tests.

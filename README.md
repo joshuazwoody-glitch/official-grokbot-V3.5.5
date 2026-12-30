@@ -6,7 +6,7 @@ An open-source, local-first multi-agent desktop automation platform. GrokBot is 
 
 ## Project status
 
-The Phase 0 architecture and donor audit are documented on the feature branch. The Docker desktop POC now includes an authenticated lifecycle manager and fixed agent-scoped screenshot/input endpoints. Automated and live-host verification are tracked separately in docs/TEST_RESULTS.md. The engineering sequence is:
+The Phase 0 architecture and donor audit are documented on the feature branch. The Docker desktop POC includes an authenticated lifecycle manager, agent-scoped screenshot/input endpoints, and a Debian/XFCE/noVNC image. GitHub Actions passed 10 desktop tests, 15 registry tests, the image build, and a loopback noVNC/X11 container smoke test on commit 1ccbdd8; live Windows-host checks remain outstanding. See docs/TEST_RESULTS.md. The engineering sequence is:
 
 1. Phase 0 — repository audit, architecture, security model, and implementation decisions.
 2. Desktop POC — a local Docker-managed Linux GUI desktop with browser viewing through noVNC.

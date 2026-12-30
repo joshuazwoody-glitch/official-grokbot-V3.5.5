@@ -4,21 +4,28 @@ Last updated: 2026-12-30.
 
 ## Completed
 
-- Confirmed target repository was empty before bootstrap; added a repository README on main and isolated implementation on phase-0-docs-desktop-poc.
+- Confirmed target repository was empty before bootstrap; added a repository README on main and isolated implementation on `phase-0-docs-desktop-poc`.
 - Audited Free-Grok-Bot license, third-party notices, package metadata, architecture, Docker Sandbox boundary, and selected agent/tool/computer sources.
 - Added Apache-2.0 license for original GrokBot material and documented MIT notice preservation for any donor code; no donor source files have been copied yet.
 - Added Phase 0 architecture, stack, roadmap, security, universal tool, MCP, repository audit, acceptance, decision, blocker, status, test and next-step documentation.
 - Added the Debian/XFCE/Xvfb/Chromium/x11vnc/noVNC desktop image.
-- Added an authenticated loopback desktop manager with per-agent container/network/home volume, create/list/start/stop/delete, persistent metadata, bounded container resources, strict Origin allowlist, PNG screenshot, and agent-scoped click/type/key operations.
-- Added manager fake-Docker tests and a GitHub Actions workflow that runs manager tests, registry tests, and a real Docker image build.
+- Added an authenticated loopback desktop manager with per-agent container/network/home volume, create/list/start/stop/delete, persistent metadata, bounded container resources, strict Origin allowlist, agent-scoped PNG screenshot, and fixed click/type/key actions.
+- Added CORS support for the dashboard's agent identity header and a CI smoke script that starts the image with the POC's restrictions and verifies X11, x11vnc, noVNC HTTP, loopback publishing, and the unprivileged UID.
 - Added a dependency-light universal tool registry package with versioned descriptors, a bounded JSON Schema validator, category metadata, agent assignment/scopes, permission tiers, sensitive-operation approval binding, timeouts, cooperative cancellation, output/input limits, safe retry policies, idempotency keys, concurrency limits, structured errors, audit/result hooks, and reliability percentiles.
-- Added registry tests for discovery, success, malformed input, authorization, approvals, redaction, digest binding, cancellation, timeout, retries, idempotency, error results, metrics and concurrency limits.
+- Added registry and manager acceptance tests.
+
+## Verified in GitHub Actions
+
+Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52788142987), commit `1ccbdd8995a4fe6fddba4f0441b81799f56d69c7`, completed successfully on Node.js v22.24.0 and an Ubuntu Docker runner:
+- Desktop manager tests: 10 passed, 0 failed.
+- Universal tool registry tests: 15 passed, 0 failed.
+- Docker image build: passed.
+- Docker container/noVNC smoke: passed; X11 responded, x11vnc process was running, noVNC page served, published port bound to 127.0.0.1, and desktop UID was 10001.
 
 ## In progress
 
-- Inspected two completed CI failures and recorded their logs. Corrected named-volume and screenshot-path assertions, then fixed the over-escaped key-combination validator which rejected ctrl+l. The follow-up revision has not yet been verified.
-- Run a real Docker image build and live noVNC/viewer smoke test on a Docker-capable host.
-- Verify two-desktop persistence and isolation on a real Docker host.
+- Run the desktop manager on a real Windows/Docker host and connect with a browser to the noVNC viewer.
+- Verify two-desktop isolation, persistent home files, stop/start, manager restart and independent delete on the target host.
 
 ## Not yet implemented
 
@@ -26,8 +33,8 @@ Last updated: 2026-12-30.
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
 - Playwright browser service, safe isolated terminal execution, clipboard/window tools, richer desktop automation.
-- Model-connected agent runtime and tool-planning loop, Quinn/Bob task DAG, provider routing, durable agent memory, Windows packaging and updater.
+- Model-connected agent tool-planning loop, Quinn/Bob task DAG, provider routing, durable agent memory, and Windows packaging/updater.
 
 ## Verification rule
 
-Source creation is not compilation or execution. Tests are marked PASS only after actual command output or a successful CI job is inspected. Fake-runner tests do not replace Docker-host integration tests.
+GitHub Actions results verify the tests and Linux image/smoke environment stated above. They do not establish interactive Windows viewer behavior or multi-desktop host persistence. Do not claim features complete without their specific acceptance evidence.

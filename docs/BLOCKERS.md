@@ -4,9 +4,10 @@ No confirmed implementation blocker currently requires owner input.
 
 ## Verification and environment limitations
 
-- Run 52786873326 completed on Node v22.24.0 with 8/10 desktop tests passing; two assertions were incorrect. Run 52787166183 then reported 7/10 because those assertions were still present in the tested commit and exposed an over-escaped key-combination validator. Both test assumptions and the validator are corrected in a follow-up commit; fresh CI verification is pending. Earlier superseded runs were cancelled before tests.
-- A local clone attempt in this session failed before any project code ran because the execution environment could not resolve github.com. This is an environment/network limitation, not a project test failure.
-- The Docker image build, live desktop viewer, two-agent container isolation and persistence checks require a Docker-capable host. They have not been performed on the user's Windows PC.
+- The latest successful run is [GitHub Actions 52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52788142987): 10/10 desktop manager tests, 15/15 registry tests, Docker image build, and the loopback noVNC/X11 container smoke check all passed.
+- Earlier failed CI runs exposed incorrect test assertions and a key-combination validation bug. Those were fixed and the latest complete run passed.
+- A local clone attempt in this session failed before project code ran because the execution environment could not resolve github.com. GitHub Actions successfully checked out and built the repository, so this is a limitation of the current tool environment rather than a repository blocker.
+- Actual interactive browser viewing, two-desktop persistence/isolation and Windows 11 host testing have not been performed on the user's PC.
 - Container-only isolation is approved for trusted local development only. Hostile-code and public multi-tenant use require a stronger VM boundary and a viewer authentication proxy.
 
 ## Escalation template
@@ -19,8 +20,8 @@ No confirmed implementation blocker currently requires owner input.
 5. Evidence:
 6. Environment:
 7. Research:
-8. Diagnosis:
+8. Your diagnosis:
 9. Possible solutions and tradeoffs:
 10. Exact question:
 
-Keep blocked work documented while continuing independent tasks. Do not escalate a missing local Docker daemon or cancelled CI run as if it were a code failure.
+Keep blocked work documented while continuing independent tasks. Do not escalate a missing local Docker daemon or a cancelled CI run as if it were a code failure.
