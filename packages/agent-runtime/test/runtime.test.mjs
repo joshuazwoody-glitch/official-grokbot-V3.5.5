@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createToolRegistry } from '../../tool-system/src/registry.mjs';
+import { createFileAgentStore } from '../src/agent-store.mjs';
+import { createAgentRuntime } from '../src/runtime.mjs';
+
+const echoDescriptor = {
+  id: 'core.echo',
+  name: 'Echo',
+  description: 'Echo a message',
+  version: '1.0.0',
+  category: 'custom',
+  inputSchema: {
+    type: 'object',
+    properties: { message: { type: 'string' } },
+    required: ['message'],
+    additionalProperties: false
+  },
+  outputSchema: {
+    type: 'object',
+    properties: { message: { type: 'string' } },
+    required: ['message'],
+    additionalProperties: false
+  },
+  permissions: { level: 'read-only', scopes: ['echo:read'] },
+  supportedAgents: ['*'],
+  execution: {
+    environment: 'control-plane', timeoutMs: 1000,
+    maxInputBytes: 1024, maxOutputBytes: 1024, maxConcurrent: 1,
+    retryPolicy: 'never', maxRetries: 0
+  },
+  security: { classification: 'internal', requiresApproval: false, redactFields: [] }
+};
+
+async function setup(t, options = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-agent-runtime-'));
+  const store = createFileAgentStore({ dataDir: dir });
+  const registry = createToolRegistry(options.registryOptions ?? {});
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  return { dir, store, registry };
+}
+
+function answer(text) {
+  return { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] };
+}
+
+test('agent loop discovers assigned registry tools, executes calls, and feeds results back to the model', async (t) => {
+  const { store, registry } = await setup(t);
+  let toolRuns = 0;
+  registry.register({ descriptor: echoDescriptor, execute: async ({ message }) => {
+    toolRuns++;
+    return { message: message.toUpperCase() };
+  } });
+  registry.setAgentPolicy('agent-a', {
+    toolIds: ['core.echo'], scopes: ['echo:read'], maxPermissionLevel: 'read-only'
+  });
+  const requests = [];
+  const model = {
+    respond: async (request) => {
+      requests.push(request);
+      if (requests.length === 1) {
+        assert.deepEqual(request.tools.map((tool) => tool.name), ['core.echo']);
+        return { output: [{ type: 'function_call', call_id: 'call-1', name: 'core.echo', arguments: '{"message":"hello"}' }] };
+      }
+      assert.ok(request.input.some((item) => item.type === 'function_call_output' &&
+        item.call_id === 'call-1' && String(item.output).includes('HELLO')));
+      return answer('The tool returned HELLO.');
+    }
+  };
+  const runtime = createAgentRuntime({ registry, model, store });
+  const result = await runtime.runTurn({ agentId: 'agent-a', taskId: 'task-1', input: 'Echo hello.' });
+  assert.equal(result.ok, true);
+  assert.equal(result.output, 'The tool returned HELLO.');
+  assert.equal(result.toolCalls, 1);
+  assert.equal(toolRuns, 1);
+  const task = await store.getTask('agent-a', 'task-1');
+  assert.equal(task.status, 'completed');
+  assert.equal(task.toolCalls, 1);
+  assert.ok((await store.loadHistory('agent-a')).some((item) => item.type === 'function_call_output'));
+});
+
+test('agent loop passes a fresh desktop screenshot to the next model request', async (t) => {
+  const { store, registry } = await setup(t);
+  const screenshotDescriptor = {
+    ...echoDescriptor,
+    id: 'desktop.screenshot',
+    name: 'Screenshot',
+    description: 'Screenshot the desktop',
+    inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        ok: { type: 'boolean' }, mimeType: { type: 'string' },
+        base64: { type: 'string' }, width: { type: 'integer' }, height: { type: 'integer' }
+      },
+      required: ['ok', 'mimeType', 'base64', 'width', 'height'],
+      additionalProperties: false
+    }
+  };
+  registry.register({
+    descriptor: screenshotDescriptor,
+    execute: async () => ({ ok: true, mimeType: 'image/png', base64: 'cG5n', width: 1, height: 1 })
+  });
+  registry.setAgentPolicy('agent-a', { toolIds: ['desktop.screenshot'], scopes: ['echo:read'], maxPermissionLevel: 'read-only' });
+  const requests = [];
+  const model = {
+    respond: async (request) => {
+      requests.push(request);
+      if (requests.length === 1) {
+        return { output: [{ type: 'function_call', call_id: 'shot-1', name: 'desktop.screenshot', arguments: '{}' }] };
+      }
+      const toolOutput = request.input.find((item) => item.type === 'function_call_output');
+      assert.ok(Array.isArray(toolOutput.output));
+      assert.equal(toolOutput.output[1].type, 'input_image');
+      assert.match(toolOutput.output[1].image_url, /^data:image\/png;base64,/);
+      return answer('I inspected the desktop screenshot.');
+    }
+  };
+  const runtime = createAgentRuntime({ registry, model, store });
+  const result = await runtime.runTurn({ agentId: 'agent-a', input: 'Look at my desktop.' });
+  assert.equal(result.status, 'completed');
+  assert.equal(requests.length, 2);
+});
+
+test('tool authorization denial is returned to the model and the executor never runs', async (t) => {
+  let executed = false;
+  const { store, registry } = await setup(t);
+  const sensitive = {
+    ...echoDescriptor,
+    id: 'admin.erase',
+    permissions: { level: 'sensitive-operation', scopes: ['records:erase'] },
+    security: { classification: 'sensitive', requiresApproval: true, redactFields: [] }
+  };
+  registry.register({ descriptor: sensitive, execute: async () => {
+    executed = true;
+    return { message: 'erased' };
+  } });
+  registry.setAgentPolicy('agent-a', {
+    toolIds: ['admin.erase'], scopes: ['records:erase'], maxPermissionLevel: 'sensitive-operation'
+  });
+  const model = {
+    respond: async (request) => request.input.some((item) => item.type === 'function_call_output')
+      ? answer('The action was denied.')
+      : { output: [{ type: 'function_call', call_id: 'erase-1', name: 'admin.erase', arguments: '{"message":"x"}' }] }
+  };
+  const runtime = createAgentRuntime({ registry, model, store });
+  const result = await runtime.runTurn({ agentId: 'agent-a', taskId: 'task-denied', input: 'Erase record.' });
+  assert.equal(result.status, 'completed');
+  assert.equal(executed, false);
+  const taskHistory = await store.loadHistory('agent-a');
+  const denied = taskHistory.find((item) => item.type === 'function_call_output');
+  assert.match(denied.output, /TOOL_APPROVAL_REQUIRED/);
+});
+
+test('unassigned function calls are never passed to registry execution', async (t) => {
+  const { store, registry } = await setup(t);
+  let callCount = 0;
+  const model = {
+    respond: async (request) => {
+      callCount++;
+      if (callCount === 1) return { output: [{ type: 'function_call', call_id: 'unknown-1', name: 'host.shell', arguments: '{"command":"whoami"}' }] };
+      const toolOutput = request.input.find((item) => item.type === 'function_call_output');
+      assert.match(toolOutput.output, /TOOL_NOT_ASSIGNED/);
+      return answer('No assigned shell tool is available.');
+    }
+  };
+  const runtime = createAgentRuntime({ registry, model, store });
+  const result = await runtime.runTurn({ agentId: 'agent-a', input: 'Run a command.' });
+  assert.equal(result.status, 'completed');
+  assert.equal(callCount, 2);
+});
+
+test('same-agent turns are serialized and history survives a runtime restart', async (t) => {
+  const { store, registry } = await setup(t);
+  registry.register({ descriptor: echoDescriptor, execute: async (input) => ({ message: input.message }) });
+  registry.setAgentPolicy('agent-a', { toolIds: ['core.echo'], scopes: ['echo:read'], maxPermissionLevel: 'read-only' });
+  let active = 0;
+  let maxActive = 0;
+  const model = {
+    respond: async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active--;
+      return answer('done');
+    }
+  };
+  const runtime = createAgentRuntime({ registry, model, store });
+  const [a, b] = await Promise.all([
+    runtime.runTurn({ agentId: 'agent-a', input: 'first turn' }),
+    runtime.runTurn({ agentId: 'agent-a', input: 'second turn' })
+  ]);
+  assert.equal(a.status, 'completed');
+  assert.equal(b.status, 'completed');
+  assert.equal(maxActive, 1);
+  const restartedStore = createFileAgentStore({ dataDir: store.root });
+  const history = await restartedStore.loadHistory('agent-a');
+  assert.ok(history.some((item) => item.content === 'first turn'));
+  assert.ok(history.some((item) => item.content === 'second turn'));
+});
