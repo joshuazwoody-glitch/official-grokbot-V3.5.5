@@ -43,7 +43,7 @@ test('registers desktop tools but discovers only explicitly assigned tools', asy
   adapter.assignAgent('agent-a', { allowDesktopControl: true });
   adapter.assignAgent('agent-b');
   assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id).sort(),
-    ['desktop.click', 'desktop.key', 'desktop.screenshot', 'desktop.scroll', 'desktop.type']);
+    ['desktop.click', 'desktop.doubleClick', 'desktop.key', 'desktop.move', 'desktop.screenshot', 'desktop.scroll', 'desktop.type']);
   assert.deepEqual(registry.discover('agent-b').map((tool) => tool.id), ['desktop.screenshot']);
 });
 
@@ -132,5 +132,45 @@ test('desktop scroll is not discoverable or executable without desktop-control g
   });
   assert.equal(result.ok, false);
   assert.equal(result.error.code, 'TOOL_UNAUTHORIZED');
+  assert.equal(calls.length, 0);
+});
+
+
+test('double-click and pointer movement are assigned controls with screenshot verification', async (t) => {
+  const { baseUrl, calls } = await withManager(t);
+  const registry = createToolRegistry();
+  const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
+  adapter.assignAgent('agent-a', { allowDesktopControl: true });
+  const doubleClick = await registry.invoke({
+    toolId: 'desktop.doubleClick', version: '1.0.0', agentId: 'agent-a', taskId: 'task-double-click',
+    input: { x: 40, y: 50, button: 1 }
+  });
+  assert.equal(doubleClick.ok, true);
+  assert.equal(doubleClick.data.action, 'double-click');
+  assert.equal(doubleClick.data.screenshotCaptured, true);
+  const move = await registry.invoke({
+    toolId: 'desktop.move', version: '1.0.0', agentId: 'agent-a', taskId: 'task-move',
+    input: { x: 100, y: 120 }
+  });
+  assert.equal(move.ok, true);
+  assert.equal(move.data.action, 'move');
+  assert.equal(move.data.screenshotCaptured, true);
+  assert.ok(calls.some((call) => call.url.endsWith('/actions/double-click') && call.body.x === 40));
+  assert.ok(calls.some((call) => call.url.endsWith('/actions/move') && call.body.y === 120));
+});
+
+test('double-click and pointer movement are not discoverable without desktop-control grant', async (t) => {
+  const { baseUrl, calls } = await withManager(t);
+  const registry = createToolRegistry();
+  const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
+  adapter.assignAgent('agent-a');
+  for (const toolId of ['desktop.doubleClick', 'desktop.move']) {
+    assert.ok(!registry.discover('agent-a').some((tool) => tool.id === toolId));
+    const result = await registry.invoke({
+      toolId, version: '1.0.0', agentId: 'agent-a', input: { x: 10, y: 20, button: 1 }
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'TOOL_UNAUTHORIZED');
+  }
   assert.equal(calls.length, 0);
 });
