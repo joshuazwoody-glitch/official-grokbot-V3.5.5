@@ -1,0 +1,12 @@
+{
+  "name": "@grokbot/agent-runtime",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.22.3"
+  }
+}

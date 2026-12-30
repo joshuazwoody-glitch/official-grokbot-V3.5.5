@@ -6,7 +6,8 @@
   "workspaces": [
     "apps/desktop-manager",
     "packages/tool-system",
-    "packages/mcp-client"
+    "packages/mcp-client",
+    "packages/agent-runtime"
   ],
   "engines": {
     "node": ">=22.22.3"
@@ -16,7 +17,8 @@
     "desktop:manager": "npm run start --workspace @grokbot/desktop-manager",
     "desktop:test": "npm run test --workspace @grokbot/desktop-manager",
     "tools:test": "npm run test --workspace @grokbot/tool-system",
-    "mcp:test": "npm run test --workspace @grokbot/mcp-client"
+    "mcp:test": "npm run test --workspace @grokbot/mcp-client",
+    "agent:test": "npm run test --workspace @grokbot/agent-runtime"
   },
   "license": "Apache-2.0"
 }

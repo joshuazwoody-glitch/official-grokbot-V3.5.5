@@ -31,6 +31,8 @@ jobs:
         run: npm run desktop:test
       - name: Run universal tool registry tests
         run: npm run tools:test
+      - name: Run agent runtime tests
+        run: npm run agent:test
       - name: Run MCP supervisor tests
         run: npm run mcp:test
       - name: Build the desktop image
