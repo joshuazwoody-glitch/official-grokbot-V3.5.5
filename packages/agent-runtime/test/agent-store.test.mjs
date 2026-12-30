@@ -67,3 +67,66 @@ test('rejects duplicate task IDs rather than overwriting task history', async ()
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('persists MCP server manifests and secret references but rejects credential values', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-agent-mcp-config-'));
+  try {
+    const store = createFileAgentStore({ dataDir: dir });
+    const config = {
+      id: 'records-server',
+      name: 'Records server',
+      transport: 'streamable-http',
+      enabled: true,
+      remote: {
+        url: 'https://mcp.example.test/mcp',
+        auth: { mode: 'bearer-secret', secretRef: 'vault:mcp/records' }
+      },
+      agentAccess: {
+        'agent-a': { tools: ['read_status'], resources: [], prompts: [], resourceTemplates: [] }
+      },
+      requestTimeoutMs: 12000,
+      maxOutputBytes: 65536
+    };
+    await store.saveMcpServerConfig(config);
+    const reopened = createFileAgentStore({ dataDir: dir });
+    const restored = await reopened.getMcpServerConfig('records-server');
+    assert.equal(restored.remote.auth.secretRef, 'vault:mcp/records');
+    assert.equal((await reopened.listMcpServerConfigs()).length, 1);
+    await assert.rejects(
+      () => reopened.saveMcpServerConfig({
+        ...config,
+        remote: { ...config.remote, auth: { mode: 'bearer-secret', secretRef: 'vault:mcp/records', token: 'raw-secret-value' } }
+      }),
+      { code: 'SECRET_IN_CONFIG' }
+    );
+    assert.equal(await reopened.deleteMcpServerConfig('records-server'), true);
+    assert.equal(await reopened.getMcpServerConfig('records-server'), null);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('persists assigned tool IDs and permission scopes in agent config', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-agent-tool-grants-'));
+  try {
+    const store = createFileAgentStore({ dataDir: dir });
+    await store.saveAgentConfig('agent-a', {
+      name: 'Bob',
+      allowDesktopControl: true,
+      toolAssignments: [{
+        toolId: 'custom.notes.search',
+        scopes: ['notes:read'],
+        maxPermissionLevel: 'read-only'
+      }]
+    });
+    const restarted = createFileAgentStore({ dataDir: dir });
+    const config = await restarted.getAgentConfig('agent-a');
+    assert.deepEqual(config.toolAssignments, [{
+      toolId: 'custom.notes.search',
+      scopes: ['notes:read'],
+      maxPermissionLevel: 'read-only'
+    }]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
