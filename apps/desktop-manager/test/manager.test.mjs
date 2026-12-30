@@ -172,5 +172,5 @@ test('rejects oversized JSON bodies', async (t) => {
     headers: { authorization: `Bearer ${TOKEN}` },
     body: JSON.stringify({ agentId: 'agent-large', padding: 'x'.repeat(20_000) })
   });
-  assert.equal(response.status, 400);
+  assert.equal(response.status, 413);
 });
