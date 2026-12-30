@@ -4,6 +4,7 @@ import { createFileToolStore } from '../../tool-system/src/file-store.mjs';
 import { createMcpSupervisor, createSdkMcpConnectorFactory, validateMcpServerConfig } from '../../mcp-client/src/supervisor.mjs';
 import { createMcpRegistryBridge, createRegistryMcpAuthorizer } from '../../mcp-client/src/registry-bridge.mjs';
 import { createDesktopRegistryAdapter } from './desktop-adapter.mjs';
+import { createPlaywrightBrowserAdapter } from './browser-adapter.mjs';
 import { createAgentRuntime } from './runtime.mjs';
 import { createFileAgentStore } from './agent-store.mjs';
 import { createResponsesApiModel } from './responses-model.mjs';
@@ -43,6 +44,16 @@ export function createGrokBotSystem(options = {}) {
     managerUrl: options.desktopManagerUrl ?? process.env.GROKBOT_DESKTOP_MANAGER_URL ?? 'http://127.0.0.1:8890',
     token: options.desktopManagerToken ?? process.env.GROKBOT_DESKTOP_TOKEN,
     fetchImpl: options.desktopFetch
+  });
+  const browserAdapter = options.browserAdapter ?? createPlaywrightBrowserAdapter({
+    registry,
+    desktopAdapter,
+    managerUrl: options.desktopManagerUrl ?? process.env.GROKBOT_DESKTOP_MANAGER_URL ?? 'http://127.0.0.1:8890',
+    token: options.desktopManagerToken ?? process.env.GROKBOT_DESKTOP_TOKEN,
+    fetchImpl: options.desktopFetch,
+    allowedHosts: options.allowedBrowserHosts ?? [],
+    resolveHost: options.resolveBrowserHost,
+    chromium: options.chromium
   });
 
   const connectorFactory = options.mcpConnectorFactory ?? createSdkMcpConnectorFactory({
@@ -108,6 +119,7 @@ export function createGrokBotSystem(options = {}) {
       name: config.name ?? previousConfig?.name ?? agentId,
       model: config.model ?? previousConfig?.model ?? options.modelName ?? null,
       allowDesktopControl: config.allowDesktopControl ?? previousConfig?.allowDesktopControl ?? false,
+      allowBrowserControl: config.allowBrowserControl ?? previousConfig?.allowBrowserControl ?? false,
       toolAssignments,
       metadata: config.metadata ?? previousConfig?.metadata ?? {}
     });
@@ -123,8 +135,16 @@ export function createGrokBotSystem(options = {}) {
         registry.revokeAgentTool(agentId, toolId);
       }
     }
+    if (previousConfig?.allowBrowserControl === true && safeConfig.allowBrowserControl !== true) {
+      for (const toolId of ['browser.navigate', 'browser.click', 'browser.fill']) {
+        registry.revokeAgentTool(agentId, toolId);
+      }
+    }
     const desktopTools = desktopAdapter.assignAgent(agentId, {
       allowDesktopControl: safeConfig.allowDesktopControl
+    });
+    const browserTools = await browserAdapter.assignAgent(agentId, {
+      allowBrowserControl: safeConfig.allowBrowserControl
     });
     for (const assignment of safeConfig.toolAssignments) {
       registry.assignAgentTool(agentId, assignment.toolId, {
@@ -135,7 +155,7 @@ export function createGrokBotSystem(options = {}) {
     return {
       agentId,
       config: safeConfig,
-      assignedTools: desktopTools,
+      assignedTools: [...desktopTools, ...browserTools],
       discoveredTools: registry.discover(agentId).map((tool) => ({
         id: tool.id, version: tool.version, name: tool.name, permission: tool.permissions.level
       }))
@@ -210,6 +230,7 @@ export function createGrokBotSystem(options = {}) {
       for (const { agentId, config } of await agentStore.listAgents()) {
         try {
           desktopAdapter.assignAgent(agentId, { allowDesktopControl: config.allowDesktopControl === true });
+          await browserAdapter.assignAgent(agentId, { allowBrowserControl: config.allowBrowserControl === true });
           for (const assignment of config.toolAssignments ?? []) {
             registry.assignAgentTool(agentId, assignment.toolId, {
               scopes: assignment.scopes ?? [],
@@ -280,6 +301,7 @@ export function createGrokBotSystem(options = {}) {
 
   async function close() {
     approvalBroker.rejectAll();
+    await browserAdapter.close();
     for (const server of supervisor.listServers()) {
       for (const connection of server.connections ?? []) {
         await supervisor.disconnect(server.id, connection.agentId);
@@ -302,6 +324,7 @@ export function createGrokBotSystem(options = {}) {
     getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
     discoverTools: (agentId) => registry.discover(agentId),
     ensureDesktop: (agentId, signal) => desktopAdapter.ensureDesktop(agentId, signal),
+    browserAdapter,
     listMcpServers: () => supervisor.listServers(),
     mcpHealth: (serverId, agentId) => supervisor.health(serverId, agentId),
     listApprovals: () => approvalBroker.listPending(),

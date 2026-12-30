@@ -111,7 +111,9 @@ test('composes agent loop, registry, desktop adapter, task store and artifact/au
   const stored = await system.listToolResults('agent-system', { taskId: 'task-system-1' });
   assert.equal(stored.length, 1);
   assert.equal(stored[0].ok, true);
-  assert.equal(system.discoverTools('agent-system').length, 1);
+  assert.deepEqual(system.discoverTools('agent-system').map((tool) => tool.id).sort(), [
+    'browser.inspect', 'browser.screenshot', 'browser.tabs', 'desktop.screenshot'
+  ]);
 });
 
 test('agent config, conversation and task history survive a system restart', async (t) => {
@@ -140,6 +142,7 @@ test('agent config, conversation and task history survive a system restart', asy
   assert.deepEqual(restoreReport.restoredAgents, ['agent-system']);
   const config = await second.getAgentConfig('agent-system');
   assert.ok(second.discoverTools('agent-system').some((tool) => tool.id === 'desktop.screenshot'));
+  assert.ok(second.discoverTools('agent-system').some((tool) => tool.id === 'browser.inspect'));
   assert.equal(config.name, 'Quinn');
   const history = await second.agentStore.loadHistory('agent-system');
   assert.ok(history.some((item) => item.content === 'Remember this turn.'));
@@ -330,4 +333,34 @@ test('disabling desktop control revokes previously granted click/type/key tools'
   await system.registerAgent('agent-system', { allowDesktopControl: false });
   const tools = system.discoverTools('agent-system').map((tool) => tool.id);
   assert.deepEqual(tools, ['desktop.screenshot']);
+});
+
+test('browser control grants are opt-in and revoked when an agent is downgraded', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-browser-policy-'));
+  const desktop = await fakeDesktopManager(t);
+  const system = createGrokBotSystem({
+    dataDir,
+    desktopManagerUrl: desktop.url,
+    desktopManagerToken: TOKEN,
+    model: { respond: async () => ({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] }) },
+    allowedBrowserHosts: ['docs.example.test'],
+    resolveBrowserHost: async () => [{ address: '93.184.216.34', family: 4 }]
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  await system.registerAgent('agent-system', { allowBrowserControl: true });
+  const enabled = system.discoverTools('agent-system').map((tool) => tool.id);
+  assert.ok(enabled.includes('browser.navigate'));
+  assert.ok(enabled.includes('browser.click'));
+  assert.ok(enabled.includes('browser.fill'));
+
+  await system.registerAgent('agent-system', { allowBrowserControl: false });
+  const disabled = system.discoverTools('agent-system').map((tool) => tool.id);
+  assert.ok(disabled.includes('browser.inspect'));
+  assert.ok(!disabled.includes('browser.navigate'));
+  assert.ok(!disabled.includes('browser.click'));
+  assert.ok(!disabled.includes('browser.fill'));
 });

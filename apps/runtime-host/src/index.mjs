@@ -94,7 +94,10 @@ export function createRuntimeHost(options = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid runtime port');
   const allowedOrigins = new Set(options.allowedOrigins ?? (process.env.GROKBOT_RUNTIME_ALLOWED_ORIGINS ?? '')
     .split(',').map((value) => value.trim()).filter(Boolean));
+  const browserHosts = options.systemOptions?.allowedBrowserHosts ??
+    (process.env.GROKBOT_BROWSER_ALLOWED_HOSTS ?? '').split(',').map((value) => value.trim()).filter(Boolean);
   const system = options.system ?? createGrokBotSystem({
+    allowedBrowserHosts: browserHosts,
     ...(options.systemOptions ?? {}),
     onApprovalPending: async (approval) => {
       await options.systemOptions?.onApprovalPending?.(approval);
