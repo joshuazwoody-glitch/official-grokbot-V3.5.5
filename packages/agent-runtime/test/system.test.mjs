@@ -1,0 +1,244 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { createGrokBotSystem } from '../src/system.mjs';
+
+const TOKEN = 'system-composition-token-longer-than-thirty-two-characters';
+
+async function fakeDesktopManager(t) {
+  const calls = [];
+  const desktop = {
+    id: '10000000-0000-4000-8000-000000000001',
+    agentId: 'agent-system',
+    status: 'running'
+  };
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    calls.push({
+      method: req.method,
+      url: req.url,
+      agent: req.headers['x-grokbot-agent'],
+      auth: req.headers.authorization
+    });
+    if (req.method === 'GET' && req.url === '/desktops') {
+      return json(res, 200, { desktops: [desktop] });
+    }
+    if (req.method === 'GET' && req.url.endsWith('/screenshot')) {
+      const png = Buffer.from('89504e470d0a1a0a00000000000000010000000100000001', 'hex');
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length });
+      return res.end(png);
+    }
+    return json(res, 404, { error: 'not found' });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return { url: 'http://127.0.0.1:' + server.address().port, calls };
+}
+
+function json(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+  res.end(body);
+}
+
+test('composes agent loop, registry, desktop adapter, task store and artifact/audit store', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-test-'));
+  const desktop = await fakeDesktopManager(t);
+  const requests = [];
+  const model = {
+    respond: async (request) => {
+      requests.push(request);
+      if (requests.length === 1) {
+        assert.ok(request.tools.some((tool) => tool.name === 'desktop.screenshot'));
+        return {
+          output: [{
+            type: 'function_call',
+            call_id: 'screenshot-call',
+            name: 'desktop.screenshot',
+            arguments: '{}'
+          }]
+        };
+      }
+      const output = request.input.find((item) => item.type === 'function_call_output');
+      assert.ok(Array.isArray(output.output));
+      assert.equal(output.output[1].type, 'input_image');
+      assert.match(output.output[1].image_url, /^data:image\/png;base64,/);
+      return {
+        output: [{
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'I inspected the desktop screenshot.' }]
+        }]
+      };
+    }
+  };
+  const system = createGrokBotSystem({
+    dataDir,
+    desktopManagerUrl: desktop.url,
+    desktopManagerToken: TOKEN,
+    model,
+    systemPrompt: 'You are a careful desktop agent.'
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  const agent = await system.registerAgent('agent-system', {
+    name: 'Bob',
+    allowDesktopControl: false
+  });
+  assert.ok(agent.discoveredTools.some((tool) => tool.id === 'desktop.screenshot'));
+  assert.ok(!agent.discoveredTools.some((tool) => tool.id === 'desktop.click'));
+
+  const result = await system.runTurn({
+    agentId: 'agent-system',
+    taskId: 'task-system-1',
+    input: 'Look at my screen and tell me what is visible.'
+  });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'I inspected the desktop screenshot.');
+  assert.equal(result.toolCalls, 1);
+  assert.ok(desktop.calls.every((call) => call.agent === 'agent-system'));
+  assert.ok(desktop.calls.every((call) => call.auth === 'Bearer ' + TOKEN));
+
+  const task = await system.getTask('agent-system', 'task-system-1');
+  assert.equal(task.status, 'completed');
+  assert.equal(task.toolCalls, 1);
+  const stored = await system.listToolResults('agent-system', { taskId: 'task-system-1' });
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].ok, true);
+  assert.equal(system.discoverTools('agent-system').length, 1);
+});
+
+test('agent config, conversation and task history survive a system restart', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-restart-'));
+  const desktop = await fakeDesktopManager(t);
+  const model = {
+    respond: async () => ({
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'persisted answer' }] }]
+    })
+  };
+  const first = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
+  });
+  await first.registerAgent('agent-system', { name: 'Quinn' });
+  await first.runTurn({ agentId: 'agent-system', taskId: 'task-restart-1', input: 'Remember this turn.' });
+  await first.close();
+
+  const second = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
+  });
+  t.after(async () => {
+    await second.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const config = await second.getAgentConfig('agent-system');
+  assert.equal(config.name, 'Quinn');
+  const history = await second.agentStore.loadHistory('agent-system');
+  assert.ok(history.some((item) => item.content === 'Remember this turn.'));
+  assert.ok(history.some((item) => item.content?.[0]?.text === 'persisted answer'));
+  assert.equal((await second.getTask('agent-system', 'task-restart-1')).status, 'completed');
+});
+
+test('MCP execution is composed through the registry and sensitive calls wait for human approval', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-mcp-'));
+  let approveRequest;
+  let serverCalls = 0;
+  const fakeClient = {
+    connect: async () => {},
+    close: async () => {},
+    listTools: async () => ({
+      tools: [{
+        name: 'erase_record',
+        description: 'Delete a test record',
+        inputSchema: {
+          type: 'object',
+          properties: { recordId: { type: 'string' } },
+          required: ['recordId'],
+          additionalProperties: false
+        }
+      }]
+    }),
+    listResources: async () => ({ resources: [] }),
+    listResourceTemplates: async () => ({ resourceTemplates: [] }),
+    listPrompts: async () => ({ prompts: [] }),
+    callTool: async ({ name, arguments: args }) => {
+      serverCalls++;
+      return { content: [{ type: 'text', text: name + ':' + args.recordId }] };
+    }
+  };
+  const system = createGrokBotSystem({
+    dataDir,
+    desktopManagerToken: TOKEN,
+    model: {
+      respond: async (request) => request.input.some((item) => item.type === 'function_call_output')
+        ? { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The approved MCP action completed.' }] }] }
+        : {
+            output: [{
+              type: 'function_call',
+              call_id: 'mcp-erase-1',
+              name: request.tools.find((tool) => tool.name.startsWith('mcp.')).name,
+              arguments: '{"recordId":"record-42"}'
+            }]
+          }
+    },
+    allowedMcpRemoteHosts: ['mcp.example.test'],
+    mcpConnectorFactory: async () => ({ client: fakeClient, connected: true }),
+    onApprovalPending: async (entry) => { approveRequest = entry; }
+  });
+  await system.registerAgent('agent-system', { name: 'Bob' });
+  await system.connectMcpServer({
+    id: 'records-server',
+    name: 'Records server',
+    transport: 'streamable-http',
+    remote: { url: 'https://mcp.example.test/mcp', auth: { mode: 'none' } },
+    agentAccess: {
+      'agent-system': {
+        tools: ['erase_record'],
+        resources: [],
+        prompts: [],
+        resourceTemplates: [],
+        toolPolicies: {
+          erase_record: {
+            level: 'sensitive-operation',
+            scopes: ['records:erase'],
+            requiresApproval: true
+          }
+        }
+      }
+    }
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  const running = system.runTurn({
+    agentId: 'agent-system',
+    taskId: 'task-mcp-approval',
+    input: 'Delete record 42.'
+  });
+  for (let i = 0; i < 50 && !approveRequest; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(approveRequest);
+  assert.equal(approveRequest.toolId.startsWith('mcp.records-server.'), true);
+  assert.equal(serverCalls, 0);
+  const approval = system.listApprovals()[0];
+  assert.ok(approval);
+  system.resolveApproval(approval.approvalId, 'approve');
+
+  const result = await running;
+  assert.equal(result.status, 'completed');
+  assert.equal(serverCalls, 1);
+
+  await assert.rejects(
+    () => system.supervisor.invokeTool('records-server', 'agent-system', 'erase_record', { recordId: 'record-evil' }),
+    { code: 'MCP_TOOL_UNAUTHORIZED' }
+  );
+  assert.equal(serverCalls, 1);
+});
