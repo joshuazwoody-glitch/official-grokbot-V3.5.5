@@ -1,0 +1,27 @@
+name: Desktop POC
+
+on:
+  push:
+    branches:
+      - main
+      - phase-0-docs-desktop-poc
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-manager-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run desktop manager tests
+        run: npm run desktop:test
+      - name: Build the desktop image
+        run: npm run desktop:build
