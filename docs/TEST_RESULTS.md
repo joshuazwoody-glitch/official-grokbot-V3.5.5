@@ -18,3 +18,9 @@ Last updated: 2026-12-30.
 | Windows smoke test | NOT RUN | Requires target Windows environment |
 
 A successful CI smoke test verifies that the Linux container starts and serves its viewer page. It does not prove an interactive browser session on the target PC. Never change NOT RUN without direct evidence.
+
+| Agent runtime and MCP/desktop integration | PASS on baseline | Run 52797527566: runtime, registry, MCP, host, desktop and container smoke passed before browser CDP was added |
+| Playwright browser adapter tests | PENDING | Per-agent grants, URL allowlist/private-address, DOM inspection, approval-gated actions and subresource route tests added |
+| Browser grant revoke tests | PENDING | Coverage added for disabling and explicit revocation of mutating browser tools while retaining read-only inspection |
+| Chromium CDP + Playwright smoke | PENDING | CI connects to Chromium in Docker, fills a field, clicks a button, verifies DOM state and captures a PNG |
+| Browser policy test correction | COMMITTED | Earlier failures were incorrect expectations (TOOL_UNAUTHORIZED and sorted read-only tool order); corrected on the feature branch |
