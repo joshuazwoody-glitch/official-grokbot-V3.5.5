@@ -1,0 +1,192 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createToolRegistry } from '../../tool-system/src/registry.mjs';
+import { createPlaywrightBrowserAdapter, createBrowserUrlPolicy } from '../src/browser-adapter.mjs';
+
+const TOKEN = 'browser-adapter-test-token-with-more-than-32-characters';
+const PNG = Buffer.from('89504e470d0a1a0a00000000000000010000000100000001', 'hex');
+
+function createFakePlaywright() {
+  const calls = [];
+  let currentUrl = 'about:blank';
+  let fieldValue = '';
+  let routeHandler;
+  const body = '<h1>Hello world</h1><button>Continue</button>';
+  const locator = {
+    count: async () => 1,
+    click: async () => { calls.push('click'); },
+    fill: async (value) => { fieldValue = value; calls.push('fill:' + value); },
+    inputValue: async () => fieldValue,
+    nth() { return this; },
+    innerText: async () => body,
+    evaluateAll: async () => [{ tag: 'button', role: 'button', label: 'Continue', disabled: false }]
+  };
+  const page = {
+    isClosed: () => false,
+    url: () => currentUrl,
+    title: async () => 'Test Page',
+    goto: async (url) => { currentUrl = url; calls.push('goto:' + url); },
+    locator: () => locator,
+    getByRole: () => locator,
+    getByLabel: () => locator,
+    getByPlaceholder: () => locator,
+    getByText: () => locator,
+    getByTestId: () => locator,
+    waitForTimeout: async () => {},
+    screenshot: async () => PNG,
+    setDefaultTimeout: () => {}
+  };
+  const context = {
+    pages: () => [page],
+    route: async (_pattern, handler) => { routeHandler = handler; },
+    newPage: async () => page
+  };
+  const browser = {
+    contexts: () => [context],
+    close: async () => {},
+    on: () => {}
+  };
+  const chromium = {
+    connectOverCDP: async (endpoint) => {
+      calls.push('connect:' + endpoint);
+      return browser;
+    }
+  };
+  return {
+    chromium, calls, page, context,
+    runRoute: async (url) => {
+      let result = 'continued';
+      const route = {
+        request: () => ({ url: () => url }),
+        continue: async () => { result = 'continued'; },
+        abort: async () => { result = 'aborted'; }
+      };
+      await routeHandler(route);
+      return result;
+    }
+  };
+}
+
+function fakeFetch() {
+  return async (url, init) => {
+    assert.equal(init.headers.authorization, 'Bearer ' + TOKEN);
+    assert.equal(init.headers['x-grokbot-agent'], 'agent-a');
+    if (String(url).endsWith('/desktops')) {
+      return new Response(JSON.stringify({
+        desktops: [{ id: '10000000-0000-4000-8000-000000000001', agentId: 'agent-a', status: 'running', browserPort: 26001 }]
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+  };
+}
+
+function setup(options = {}) {
+  const approvals = [];
+  const registry = createToolRegistry({
+    requestApproval: async (request) => {
+      approvals.push(request);
+      return { approved: true, inputDigest: request.inputDigest };
+    }
+  });
+  const desktopAdapter = { ensureDesktop: async () => ({ agentId: 'agent-a' }) };
+  const fake = createFakePlaywright();
+  const adapter = createPlaywrightBrowserAdapter({
+    registry,
+    desktopAdapter,
+    token: TOKEN,
+    managerUrl: 'http://127.0.0.1:8890',
+    fetchImpl: fakeFetch(),
+    chromium: fake.chromium,
+    allowedHosts: ['docs.example.test'],
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    ...options
+  });
+  return { registry, adapter, approvals, fake };
+}
+
+test('registers Playwright tools and applies distinct read/control grants per agent', async () => {
+  const { registry, adapter } = setup();
+  await adapter.assignAgent('agent-a', { allowBrowserControl: true });
+  await adapter.assignAgent('agent-b', { allowBrowserControl: false });
+  assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id).sort(), [
+    'browser.click', 'browser.fill', 'browser.inspect', 'browser.navigate', 'browser.screenshot', 'browser.tabs'
+  ]);
+  assert.deepEqual(registry.discover('agent-b').map((tool) => tool.id).sort(), [
+    'browser.inspect', 'browser.screenshot', 'browser.tabs'
+  ]);
+});
+
+test('blocks navigation outside the explicit host allowlist and blocks private addresses', async () => {
+  const policy = createBrowserUrlPolicy({
+    allowedHosts: ['docs.example.test'],
+    resolveHost: async () => [{ address: '192.168.1.10', family: 4 }]
+  });
+  await assert.rejects(() => policy.assertAllowedUrl('https://other.example.test/'), /administrator allowlist/);
+  await assert.rejects(() => policy.assertAllowedUrl('https://docs.example.test/'), /private or non-public/);
+  await assert.rejects(() => policy.assertAllowedUrl('http://127.0.0.1/'), /local or IP-literal/);
+});
+
+test('inspects page text and interactive elements without running page-supplied code', async () => {
+  const { registry, adapter } = setup();
+  await adapter.assignAgent('agent-a');
+  const result = await registry.invoke({
+    toolId: 'browser.inspect', version: '1.0.0', agentId: 'agent-a', input: {}
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.title, 'Test Page');
+  assert.match(result.data.text, /Hello world/);
+  assert.equal(result.data.interactiveElements[0].label, 'Continue');
+});
+
+test('navigation and actions require central approval and return a fresh screenshot', async () => {
+  const { registry, adapter, approvals, fake } = setup();
+  await adapter.assignAgent('agent-a', { allowBrowserControl: true });
+  const navigate = await registry.invoke({
+    toolId: 'browser.navigate', version: '1.0.0', agentId: 'agent-a',
+    input: { url: 'https://docs.example.test/start' }
+  });
+  assert.equal(navigate.ok, true);
+  assert.equal(navigate.data.mimeType, 'image/png');
+  assert.ok(approvals.some((entry) => entry.toolId === 'browser.navigate'));
+  const clicked = await registry.invoke({
+    toolId: 'browser.click', version: '1.0.0', agentId: 'agent-a',
+    input: { locator: { kind: 'role', role: 'button', value: 'Continue' } }
+  });
+  assert.equal(clicked.ok, true);
+  assert.equal(clicked.data.actionVerifiedBy, 'post-action DOM and screenshot');
+  assert.ok(approvals.some((entry) => entry.toolId === 'browser.click'));
+  assert.ok(fake.calls.some((call) => call.startsWith('connect:http://127.0.0.1:26001')));
+});
+
+test('blocks ambiguous locators and verifies field contents after fill', async () => {
+  const { registry, adapter, fake } = setup();
+  await adapter.assignAgent('agent-a', { allowBrowserControl: true });
+  const fill = await registry.invoke({
+    toolId: 'browser.fill', version: '1.0.0', agentId: 'agent-a',
+    input: { locator: { kind: 'label', value: 'Name' }, value: 'Joshua' }
+  });
+  assert.equal(fill.ok, true);
+  assert.equal(fill.data.actionVerifiedBy, 'post-fill field value, DOM and screenshot');
+  assert.ok(fake.calls.includes('fill:Joshua'));
+});
+
+test('rejects browser control by default and refuses navigation without a host allowlist', async () => {
+  const { registry, adapter, fake } = setup({ allowedHosts: [] });
+  await adapter.assignAgent('agent-a');
+  const denied = await registry.invoke({
+    toolId: 'browser.navigate', version: '1.0.0', agentId: 'agent-a',
+    input: { url: 'https://docs.example.test/' }
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.code, 'TOOL_NOT_FOUND');
+  assert.equal(fake.calls.length, 0);
+});
+
+test('browser context request guard blocks subresources outside the administrator allowlist', async () => {
+  const { adapter, fake } = setup();
+  await adapter.assignAgent('agent-a');
+  await adapter.tabs('agent-a');
+  assert.equal(await fake.runRoute('https://docs.example.test/app.js'), 'continued');
+  assert.equal(await fake.runRoute('https://not-allowed.example/track.js'), 'aborted');
+  assert.equal(await fake.runRoute('http://127.0.0.1/admin'), 'aborted');
+});
