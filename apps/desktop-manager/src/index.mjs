@@ -10,7 +10,7 @@ const execFile = promisify(execFileCallback);
 const DEFAULT_IMAGE = 'grokbot-desktop:dev';
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const DESKTOP_ID = /^[0-9a-f-]{36}$/i;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1']);
 const MAX_BODY = 16 * 1024;
 
 export class HttpError extends Error {
@@ -106,11 +106,17 @@ export function buildRunArgs(record) {
 async function readBody(request) {
   const chunks = [];
   let bytes = 0;
+  let oversized = false;
   for await (const chunk of request) {
     bytes += chunk.length;
-    if (bytes > MAX_BODY) throw new HttpError(413, 'Request body is too large');
-    chunks.push(chunk);
+    if (bytes > MAX_BODY) {
+      oversized = true;
+      chunks.length = 0;
+      continue;
+    }
+    if (!oversized) chunks.push(chunk);
   }
+  if (oversized) throw new HttpError(413, 'Request body is too large');
   if (!bytes) return {};
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -232,7 +238,12 @@ export async function createDesktopManager(options = {}) {
       await docker(buildRunArgs(record), 180_000);
       record.status = 'running';
       records.push(record);
-      await persist();
+      try {
+        await persist();
+      } catch (error) {
+        records = records.filter((r) => r.id !== record.id);
+        throw error;
+      }
       return safeRecord(record);
     } catch (error) {
       try { await docker(['container', 'rm', '--force', record.container], 30_000); } catch {}
