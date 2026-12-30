@@ -50,3 +50,12 @@ Record requester, agent/task, descriptor version, approval, environment, timesta
 ## Incident response
 
 Disable compromised tool/server, revoke credentials, stop affected desktops, preserve bounded evidence, rotate exposed secrets, and inspect artifacts/network activity. Do not respond by granting broader permissions.
+
+## Browser automation
+
+- Chromium runs inside each agent's desktop container. DevTools Protocol is published only to host loopback; it is not LAN-accessible.
+- The CDP endpoint has no separate authentication proxy in this POC. Treat the host as trusted and single-user. Do not deploy it on a shared host or expose it to other accounts/networks.
+- Chromium currently starts with --no-sandbox to run inside the constrained trusted-local container. This reduces browser isolation; the Docker container is not a hostile-code boundary.
+- Browser network access is disabled by default. Administrators may configure exact hostnames through GROKBOT_BROWSER_ALLOWED_HOSTS; agents cannot change this policy. URLs and subresource requests are checked against the allowlist and DNS-resolved addresses.
+- DNS checks do not eliminate DNS rebinding or time-of-check/time-of-use risk. Enforce network egress through a dedicated proxy/firewall with destination pinning before untrusted browsing.
+- Navigation, clicks and form fills require central human approval. No arbitrary page JavaScript evaluation is exposed. Website text and links are untrusted content.
