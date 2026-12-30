@@ -145,7 +145,7 @@ test('tool authorization denial is returned to the model and the executor never 
   const model = {
     respond: async (request) => request.input.some((item) => item.type === 'function_call_output')
       ? answer('The action was denied.')
-      : { output: [{ type: 'function_call', call_id: 'erase-1', name: 'admin.erase', arguments: '{"message":"x"}' }] }
+      : { output: [{ type: 'function_call', call_id: 'erase-1', name: request.tools.find((tool) => tool.name.startsWith('grokbot_admin_erase_')).name, arguments: '{"message":"x"}' }] }
   };
   const runtime = createAgentRuntime({ registry, model, store });
   const result = await runtime.runTurn({ agentId: 'agent-a', taskId: 'task-denied', input: 'Erase record.' });
