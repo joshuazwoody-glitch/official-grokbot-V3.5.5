@@ -8,6 +8,8 @@ No confirmed implementation blocker currently requires owner input. The JSONL pe
 - Earlier failed CI runs exposed incorrect test assertions and a key-combination validation bug. Those were fixed and the latest complete run passed.
 - A local clone attempt in this session failed before project code ran because the execution environment could not resolve github.com. GitHub Actions successfully checked out and built the repository, so this is a limitation of the current tool environment rather than a repository blocker.
 - Actual interactive browser viewing, two-desktop persistence/isolation and Windows 11 host testing have not been performed on the user's PC.
+- Chromium CDP is published only on host loopback but has no separate authentication proxy; it assumes a trusted single-user host. Chromium currently uses --no-sandbox inside the trusted-local POC container. Do not expose it to LAN/shared users or hostile workloads.
+- Browser navigation defaults to disabled. Exact hostname allowlisting and DNS/private-address checks are implemented, but DNS pinning and network-level egress enforcement are still required before untrusted browsing.
 - Container-only isolation is approved for trusted local development only. Hostile-code and public multi-tenant use require a stronger VM boundary and a viewer authentication proxy.
 
 ## Escalation template
