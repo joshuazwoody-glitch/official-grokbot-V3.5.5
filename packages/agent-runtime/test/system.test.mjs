@@ -136,7 +136,10 @@ test('agent config, conversation and task history survive a system restart', asy
     await second.close();
     await fs.rm(dataDir, { recursive: true, force: true });
   });
+  const restoreReport = await second.initialize();
+  assert.deepEqual(restoreReport.restoredAgents, ['agent-system']);
   const config = await second.getAgentConfig('agent-system');
+  assert.ok(second.discoverTools('agent-system').some((tool) => tool.id === 'desktop.screenshot'));
   assert.equal(config.name, 'Quinn');
   const history = await second.agentStore.loadHistory('agent-system');
   assert.ok(history.some((item) => item.content === 'Remember this turn.'));
@@ -241,4 +244,70 @@ test('MCP execution is composed through the registry and sensitive calls wait fo
     { code: 'MCP_TOOL_UNAUTHORIZED' }
   );
   assert.equal(serverCalls, 1);
+});
+
+test('restores persisted MCP server config and its assigned tools on restart', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-mcp-restore-'));
+  let connects = 0;
+  const makeFactory = async () => {
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      listTools: async () => ({
+        tools: [{
+          name: 'read_status',
+          description: 'Read service status',
+          inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+        }]
+      }),
+      listResources: async () => ({ resources: [] }),
+      listResourceTemplates: async () => ({ resourceTemplates: [] }),
+      listPrompts: async () => ({ prompts: [] }),
+      callTool: async () => ({ content: [{ type: 'text', text: 'ready' }] })
+    };
+    connects++;
+    return { client, connected: true };
+  };
+  const common = {
+    dataDir,
+    desktopManagerToken: TOKEN,
+    allowedMcpRemoteHosts: ['mcp.example.test'],
+    mcpConnectorFactory: makeFactory,
+    model: { respond: async () => ({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] }) }
+  };
+  const first = createGrokBotSystem(common);
+  await first.registerAgent('agent-system', { name: 'Bob' });
+  await first.connectMcpServer({
+    id: 'records-server',
+    name: 'Records server',
+    transport: 'streamable-http',
+    remote: {
+      url: 'https://mcp.example.test/mcp',
+      auth: { mode: 'bearer-secret', secretRef: 'vault:mcp/records' }
+    },
+    agentAccess: {
+      'agent-system': {
+        tools: ['read_status'],
+        resources: [],
+        prompts: [],
+        resourceTemplates: [],
+        toolPolicies: { read_status: { level: 'read-only', scopes: ['records:read'], requiresApproval: false } }
+      }
+    }
+  });
+  await first.close();
+  const callsBeforeRestart = connects;
+
+  const second = createGrokBotSystem(common);
+  t.after(async () => {
+    await second.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const report = await second.initialize();
+  assert.deepEqual(report.restoredAgents, ['agent-system']);
+  assert.equal(report.restoredServers.length, 1);
+  assert.equal(connects, callsBeforeRestart + 1);
+  assert.ok(second.listMcpServers().some((server) => server.id === 'records-server'));
+  assert.ok(second.discoverTools('agent-system').some((tool) => tool.name.includes('read_status')));
+  assert.equal(second.mcpHealth('records-server', 'agent-system').status, 'connected');
 });
