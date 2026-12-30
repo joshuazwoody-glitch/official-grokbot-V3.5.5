@@ -1,0 +1,60 @@
+# Universal tool system
+
+The desktop manager is one adapter. The general registry, MCP supervisor, marketplace and agent planning layer are later roadmap work.
+
+## Registry descriptor
+
+Every installed tool has a stable namespaced ID and immutable versioned descriptor:
+- ID, name, description, version, docs and provenance.
+- Input and output JSON Schemas.
+- Permission level, detailed scopes and security classification.
+- Supported agent IDs or capability tags.
+- Execution environment: control plane, desktop, worker, connector or MCP.
+- Timeout, max input/output bytes, concurrency limit and retry class.
+- Health state, last success/failure, error rate and latency percentiles.
+- Enabled/disabled state and compatibility.
+
+Only enabled descriptors authorized for the current agent/task are exposed to its model. Discovery is dynamic; invocation always re-checks authorization.
+
+## Categories
+
+Adapters are grouped as computer, browser, development, filesystem, web research, API/connectors, productivity, AI/model and custom tools. Each action is an independently scoped descriptor, not a category-wide permission.
+
+## Execution pipeline
+
+1. Resolve ID/version; reject unknown, disabled or unhealthy tools.
+2. Validate input and byte limits.
+3. Authenticate caller and resolve agent/task ownership.
+4. Authorize permission level, scopes, resource ID and agent assignment.
+5. Apply approval policy; consequential external side effects pause for exact-action human review.
+6. Select environment and secret references.
+7. Execute with deadline, cancellation, concurrency and output bounds.
+8. Validate output; normalize typed ToolError.
+9. Persist compact result and optional protected artifact, metrics and audit event.
+10. Return structured result or actionable error.
+
+Retry classes: never, safe-idempotent, and idempotency-key-required. No generic retry for unknown side effects.
+
+## Result envelope
+
+Include ok, toolId, toolVersion, traceId, startedAt, finishedAt, durationMs, data or typed error, and optional artifact/source references. Large outputs are stored as protected artifacts before returning a bounded summary; record bytes and digest.
+
+## Chaining and agent tool intelligence
+
+Choose route based on required capability, authorization, reliability and task budget. Switch between Playwright, desktop GUI, direct APIs, connectors, terminal and filesystem operations. Multi-step chains are persisted task DAGs; each node has parent, input/output refs, attempts, approval/cancellation and audit trace. Verify artifact existence/metadata before claiming success.
+
+## Permissions
+
+Per-tool and per-agent assignments default-deny. Permission tiers: read-only, normal execution, external communication, sensitive operation and administrative operation. Approval depends on risk, not just category. The model cannot approve its own action.
+
+## Reliability and health
+
+Track call volume, success, typed failures, timeout/cancel, p50/p95 duration and last health check. Health affects discovery but never overrides permissions.
+
+## Marketplace and skills
+
+Manifest declares ID/version, origin, publisher, license, hashes, platform, permissions, tools, dependencies and update policy. Installation is explicit. Review provenance, signatures/hashes, licenses and requested permissions; sandbox execution; pin versions; support disable/uninstall/rollback. MCP and skill formats are not trust guarantees.
+
+## Acceptance suite
+
+Test discovery, success, malformed input, unauthorized denial, structured errors, long-running monitoring/cancel, MCP discovery, multi-tool sequence, task-linked result persistence, approval for sensitive actions and cross-agent isolation. Test each connector individually and publish its capability matrix; MCP support does not imply every third-party integration.
