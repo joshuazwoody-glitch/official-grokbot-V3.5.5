@@ -89,6 +89,32 @@ if [ "$USER_ID" != "10001" ]; then
 fi
 node scripts/ci/playwright-smoke.mjs "$CDP_PORT"
 
+# Exercise the actual X11 input path inside this desktop container.
+docker exec "$CONTAINER" xdotool mousemove 700 420 click 1
+docker exec "$CONTAINER" xdotool click --repeat 2 --delay 50 5
+docker exec "$CONTAINER" xdotool key ctrl+l
+docker exec "$CONTAINER" xdotool type --clearmodifiers --delay 10 -- 'about:blank'
+docker exec "$CONTAINER" xdotool key Return
+sleep 1
+
+GUI_SCREENSHOT="$(mktemp)"
+docker exec "$CONTAINER" /usr/bin/import -display :99 -window root png:- >"$GUI_SCREENSHOT"
+python3 - "$GUI_SCREENSHOT" <<'PY'
+import pathlib
+import sys
+
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if len(data) < 24 or data[:8] != bytes.fromhex('89504e470d0a1a0a'):
+    raise SystemExit('X11 screenshot was not a valid PNG')
+width = int.from_bytes(data[16:20], 'big')
+height = int.from_bytes(data[20:24], 'big')
+if width < 640 or height < 480:
+    raise SystemExit(f'Unexpected X11 screenshot dimensions: {width}x{height}')
+print(f'X11 interaction screenshot passed: {width}x{height}, {len(data)} bytes')
+PY
+rm -f "$GUI_SCREENSHOT"
+
+
 docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
 {"operation":"mkdir","path":"ci"}
 JSON
