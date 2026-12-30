@@ -147,7 +147,9 @@ test('run arguments enforce the container boundary and do not expose caller moun
   assert.ok(args.includes('ALL'));
   assert.ok(args.includes('--memory'));
   assert.ok(args.includes('--pids-limit'));
-  assert.ok(!args.some((arg) => arg.includes('/home/') || arg.includes('docker.sock')));
+  const mount = args[args.indexOf('--mount') + 1];
+  assert.match(mount, /^type=volume,src=[^,]+,dst=\\/home\\/grokbot$/);
+  assert.ok(!args.some((arg) => arg.includes('type=bind') || arg.includes('docker.sock')));
   assert.ok(args.includes('grokbot-desktop:dev'));
 });
 
@@ -199,7 +201,7 @@ test('agent-scoped screenshot returns image bytes and blocks other agents', asyn
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
-  assert.ok(binaryCalls[0].includes('import'));
+  assert.ok(binaryCalls[0].includes('/usr/bin/import'));
 });
 
 test('agent-scoped click, type and key actions validate input and use fixed command arguments', async (t) => {

@@ -16,7 +16,7 @@ Last updated: 2026-12-30.
 
 ## In progress
 
-- Obtain an uninterrupted GitHub Actions run for the consolidated feature-branch revision. Earlier runs were cancelled as newer commits superseded them before test steps started; they are not test failures or passes.
+- Corrected two test expectations after the first completed CI run (8/10 desktop tests passed); obtain a fresh GitHub Actions run for desktop tests, registry tests, and the image build.
 - Run a real Docker image build and live noVNC/viewer smoke test on a Docker-capable host.
 - Verify two-desktop persistence and isolation on a real Docker host.
 

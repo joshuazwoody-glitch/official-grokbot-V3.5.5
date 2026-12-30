@@ -1,6 +1,6 @@
 # Next steps
 
-1. Inspect the next uninterrupted GitHub Actions run for phase-0-docs-desktop-poc. Check all three steps: desktop tests, tool-system tests, and Docker image build. Fix actual failures with evidence.
+1. Inspect the fresh GitHub Actions run after the test-assertion fix. Check all three steps: desktop tests, tool-system tests, and Docker image build. Fix actual failures with evidence.
 2. On a Docker-capable host, start the manager with a fresh random bearer token, create two desktops, open both noVNC URLs, and verify screenshot/input ownership boundaries.
 3. Verify desktop home files persist across stop/start and manager restart; delete one desktop and confirm the other remains unaffected.
 4. Add Playwright browser automation, clipboard/window operations, and a safe terminal tool that executes only inside the assigned desktop or isolated worker.
