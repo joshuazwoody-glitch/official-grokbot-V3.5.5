@@ -71,6 +71,7 @@ function safeRecord(record) {
     network: record.network,
     volume: record.volume,
     viewerPort: record.viewerPort,
+    browserPort: Number.isInteger(record.browserPort) ? record.browserPort : null,
     image: record.image,
     status: record.status,
     createdAt: record.createdAt,
@@ -93,6 +94,7 @@ export function buildRunArgs(record) {
     '--tmpfs', '/run:rw,nosuid,nodev,uid=10001,gid=10001,mode=755,size=64m',
     '--mount', `type=volume,src=${record.volume},dst=/home/grokbot`,
     '--publish', `127.0.0.1:${record.viewerPort}:6080`,
+    '--publish', `127.0.0.1:${record.browserPort}:9222`,
     '--memory', '2g',
     '--cpus', '2',
     '--pids-limit', '256',
@@ -217,13 +219,15 @@ export async function createDesktopManager(options = {}) {
     if (records.some((r) => r.agentId === agentId)) throw new HttpError(409, 'This agent already has a registered desktop');
 
     const id = randomUUID();
+    const viewerPort = findPort();
     const record = {
       id,
       agentId,
       container: dockerName(id, 'desktop'),
       network: dockerName(id, 'net'),
       volume: dockerName(id, 'home'),
-      viewerPort: findPort(),
+      viewerPort,
+      browserPort: viewerPort + 10_000,
       image,
       status: 'creating',
       createdAt: new Date().toISOString()

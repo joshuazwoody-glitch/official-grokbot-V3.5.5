@@ -19,5 +19,5 @@ COPY start-desktop.sh /usr/local/bin/start-desktop
 RUN chmod 0755 /usr/local/bin/start-desktop
 
 USER 10001:10001
-EXPOSE 6080
+EXPOSE 6080 9222
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/start-desktop"]

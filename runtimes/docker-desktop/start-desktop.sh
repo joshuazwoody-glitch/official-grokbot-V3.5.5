@@ -32,4 +32,18 @@ x11vnc -display "$DISPLAY" -forever -shared -rfbport 5900 -localhost -nopw -noxd
 X11VNC_PID=$!
 echo "$X11VNC_PID" >/tmp/x11vnc.pid
 
+chromium \
+  --no-sandbox \
+  --disable-dev-shm-usage \
+  --no-first-run \
+  --no-default-browser-check \
+  --user-data-dir="$HOME/.config/chromium" \
+  --remote-debugging-address=0.0.0.0 \
+  --remote-debugging-port=9222 \
+  --remote-allow-origins='*' \
+  --start-maximized \
+  about:blank >/tmp/chromium.log 2>&1 &
+CHROMIUM_PID=$!
+echo "$CHROMIUM_PID" >/tmp/chromium.pid
+
 exec websockify --web=/usr/share/novnc/ 0.0.0.0:6080 127.0.0.1:5900
