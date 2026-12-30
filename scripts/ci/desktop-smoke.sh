@@ -132,6 +132,23 @@ case "$READ_RESULT" in
   *) echo "Workspace file read did not return the expected base64 contents: $READ_RESULT" >&2; exit 1 ;;
 esac
 
+SEARCH_RESULT="$(docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
+{"operation":"search","path":".","query":"hello-grokbot"}
+JSON
+)"
+python3 - "$SEARCH_RESULT" <<'PY'
+import json
+import sys
+
+result = json.loads(sys.argv[1])
+matches = result.get("results", [])
+if not any(item.get("path") == "ci/smoke.txt" and "hello-grokbot" in item.get("excerpt", "") for item in matches):
+    raise SystemExit("Workspace search did not find the test file: " + json.dumps(result))
+if result.get("directoriesVisited", 0) > 100 or result.get("filesScanned", 0) > 500 or len(matches) > 50:
+    raise SystemExit("Workspace search exceeded its configured budgets: " + json.dumps(result))
+print("Workspace content search passed within configured traversal and result budgets.")
+PY
+
 docker exec "$CONTAINER" ln -s /etc/passwd /home/grokbot/workspace/escape-link
 if docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
 {"operation":"read","path":"escape-link"}

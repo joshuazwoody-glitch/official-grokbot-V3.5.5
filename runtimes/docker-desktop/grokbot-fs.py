@@ -12,6 +12,7 @@ MAX_ITEMS = 300
 MAX_SEARCH_FILES = 500
 MAX_SEARCH_RESULTS = 50
 MAX_SEARCH_DEPTH = 5
+MAX_SEARCH_DIRS = 100
 O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
@@ -70,19 +71,27 @@ def search_files(root_fd, path, query):
     pending = [(names, 0)]
     results = []
     scanned = 0
+    visited_dirs = 0
     truncated = False
-    while pending and scanned < MAX_SEARCH_FILES and len(results) < MAX_SEARCH_RESULTS:
+    while pending and scanned < MAX_SEARCH_FILES and len(results) < MAX_SEARCH_RESULTS and visited_dirs < MAX_SEARCH_DIRS:
         current, depth = pending.pop()
+        visited_dirs += 1
         try:
             directory_fd = open_dir(root_fd, current)
         except OSError:
             continue
         try:
             try:
-                all_children = os.listdir(directory_fd)
-                children = sorted(all_children[:MAX_ITEMS])
-                if len(all_children) > MAX_ITEMS:
+                children = []
+                with os.scandir(directory_fd) as entries:
+                    for entry in entries:
+                        children.append(entry.name)
+                        if len(children) > MAX_ITEMS:
+                            break
+                if len(children) > MAX_ITEMS:
+                    children = children[:MAX_ITEMS]
                     truncated = True
+                children.sort()
             except OSError:
                 continue
             for name in children:
@@ -100,7 +109,10 @@ def search_files(root_fd, path, query):
                     continue
                 if stat.S_ISDIR(meta.st_mode):
                     if depth < MAX_SEARCH_DEPTH:
-                        pending.append((child_parts, depth + 1))
+                        if visited_dirs + len(pending) < MAX_SEARCH_DIRS:
+                            pending.append((child_parts, depth + 1))
+                        else:
+                            truncated = True
                     continue
                 if not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_READ:
                     continue
@@ -144,6 +156,7 @@ def search_files(root_fd, path, query):
         "query": query,
         "results": results,
         "filesScanned": scanned,
+        "directoriesVisited": visited_dirs,
         "truncated": truncated
     }
 
@@ -161,14 +174,21 @@ def run(req):
             fd = open_dir(root_fd, names)
             try:
                 result = []
-                names = sorted(os.listdir(fd))
-                for name in names[:MAX_ITEMS]:
+                names = []
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        names.append(entry.name)
+                        if len(names) > MAX_ITEMS:
+                            break
+                truncated = len(names) > MAX_ITEMS
+                names = sorted(names[:MAX_ITEMS])
+                for name in names:
                     meta = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if stat.S_ISLNK(meta.st_mode):
                         continue
                     kind = "directory" if stat.S_ISDIR(meta.st_mode) else "file" if stat.S_ISREG(meta.st_mode) else "other"
                     result.append({"name": name, "type": kind, "size": meta.st_size})
-                return {"ok": True, "path": path, "entries": result, "truncated": len(names) > MAX_ITEMS}
+                return {"ok": True, "path": path, "entries": result, "truncated": truncated}
             finally:
                 os.close(fd)
         parent, name = parent_and_name(root_fd, path)
