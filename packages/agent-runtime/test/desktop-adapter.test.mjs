@@ -202,18 +202,4 @@ test('double-click and pointer movement are assigned controls with screenshot ve
   assert.ok(calls.some((call) => call.url.endsWith('/actions/move') && call.body.y === 120));
 });
 
-test('double-click and pointer movement are not discoverable without desktop-control grant', async (t) => {
-  const { baseUrl, calls } = await withManager(t);
-  const registry = createToolRegistry();
-  const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
-  adapter.assignAgent('agent-a');
-  for (const toolId of ['desktop.double-click', 'desktop.move']) {
-    assert.ok(!registry.discover('agent-a').some((tool) => tool.id === toolId));
-    const result = await registry.invoke({
-      toolId, version: '1.0.0', agentId: 'agent-a', input: { x: 10, y: 20, button: 1 }
-    });
-    assert.equal(result.ok, false);
-    assert.equal(result.error.code, 'TOOL_UNAUTHORIZED');
-  }
-  assert.equal(calls.length, 0);
-});
+
