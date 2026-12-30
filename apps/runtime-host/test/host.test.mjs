@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRuntimeHost } from '../src/index.mjs';
+
+const TOKEN = 'runtime-host-test-token-with-more-than-32-characters';
+
+function fakeSystem() {
+  const agents = [];
+  const approvals = [];
+  return {
+    agents, approvals,
+    listAgents: async () => agents,
+    registerAgent: async (agentId, config) => {
+      const value = { agentId, config, assignedTools: [], discoveredTools: [] };
+      agents.push(value);
+      return value;
+    },
+    discoverTools: (agentId) => [{ id: 'desktop.screenshot', version: '1.0.0', name: 'Screenshot', permissions: { level: 'read-only' } }],
+    runTurn: async (request) => ({ ok: true, status: 'completed', output: 'done', ...request }),
+    listTasks: async () => [],
+    getTask: async () => null,
+    listToolResults: async () => [],
+    getToolResult: async () => null,
+    readToolArtifact: async () => null,
+    listMcpServers: () => [],
+    connectMcpServer: async (config) => ({ installed: { id: config.id }, agents: [] }),
+    listApprovals: () => approvals,
+    resolveApproval: (id, decision) => ({ approvalId: id, decision }),
+    ensureDesktop: async (agentId) => ({ id: 'desktop-1', agentId, status: 'running' }),
+    mcpHealth: () => ({ status: 'connected' }),
+    close: async () => {}
+  };
+}
+
+async function withHost(t, options = {}) {
+  const system = fakeSystem();
+  const host = createRuntimeHost({
+    token: TOKEN,
+    host: '127.0.0.1',
+    port: 0,
+    system,
+    allowedOrigins: ['http://127.0.0.1:3000'],
+    ...options
+  });
+  const address = await host.listen();
+  const baseUrl = 'http://127.0.0.1:' + address.port;
+  t.after(() => host.close());
+  return { host, system, baseUrl };
+}
+
+test('health is public; all management API routes require the bearer token', async (t) => {
+  const { baseUrl } = await withHost(t);
+  assert.equal((await fetch(baseUrl + '/health')).status, 200);
+  assert.equal((await fetch(baseUrl + '/agents')).status, 401);
+});
+
+test('creates agent and exposes current assigned tools and task history', async (t) => {
+  const { baseUrl, system } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const created = await fetch(baseUrl + '/agents', {
+    method: 'POST', headers,
+    body: JSON.stringify({ agentId: 'agent-a', config: { name: 'Bob' } })
+  });
+  assert.equal(created.status, 201);
+  assert.equal(system.agents[0].agentId, 'agent-a');
+
+  const tools = await fetch(baseUrl + '/agents/agent-a/tools', { headers: { authorization: 'Bearer ' + TOKEN } });
+  assert.equal(tools.status, 200);
+  assert.equal((await tools.json()).tools[0].id, 'desktop.screenshot');
+
+  const tasks = await fetch(baseUrl + '/agents/agent-a/tasks', { headers: { authorization: 'Bearer ' + TOKEN } });
+  assert.equal(tasks.status, 200);
+});
+
+test('runs an agent turn and forwards only accepted turn fields', async (t) => {
+  const { baseUrl, system } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const response = await fetch(baseUrl + '/agents/agent-a/turn', {
+    method: 'POST', headers,
+    body: JSON.stringify({ input: 'Look at the desktop.', taskId: 'task-1' })
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.result.output, 'done');
+  assert.equal(system.agents.length, 0);
+});
+
+test('rejects unknown turn properties and untrusted Origins', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const badTurn = await fetch(baseUrl + '/agents/agent-a/turn', {
+    method: 'POST', headers, body: JSON.stringify({ input: 'test', dockerArgs: ['--privileged'] })
+  });
+  assert.equal(badTurn.status, 400);
+  const originDenied = await fetch(baseUrl + '/agents', {
+    headers: { authorization: 'Bearer ' + TOKEN, origin: 'https://evil.example' }
+  });
+  assert.equal(originDenied.status, 403);
+});
+
+test('approval endpoint rejects invalid decisions and resolves valid decisions', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const invalid = await fetch(baseUrl + '/approvals/approval-1', {
+    method: 'POST', headers, body: JSON.stringify({ decision: 'always' })
+  });
+  assert.equal(invalid.status, 400);
+  const valid = await fetch(baseUrl + '/approvals/approval-1', {
+    method: 'POST', headers, body: JSON.stringify({ decision: 'approve' })
+  });
+  assert.equal(valid.status, 200);
+});
