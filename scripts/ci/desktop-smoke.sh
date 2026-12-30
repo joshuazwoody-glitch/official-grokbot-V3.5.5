@@ -88,4 +88,39 @@ if [ "$USER_ID" != "10001" ]; then
   exit 1
 fi
 node scripts/ci/playwright-smoke.mjs "$CDP_PORT"
+
+docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
+{"operation":"mkdir","path":"ci"}
+JSON
+
+docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
+{"operation":"write","path":"ci/smoke.txt","content":"hello-grokbot"}
+JSON
+
+READ_RESULT="$(docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
+{"operation":"read","path":"ci/smoke.txt"}
+JSON
+)"
+case "$READ_RESULT" in
+  *aGVsbG8tZ3Jva2JvdA==*) ;;
+  *) echo "Workspace file read did not return the expected base64 contents: $READ_RESULT" >&2; exit 1 ;;
+esac
+
+docker exec "$CONTAINER" ln -s /etc/passwd /home/grokbot/workspace/escape-link
+if docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
+{"operation":"read","path":"escape-link"}
+JSON
+then
+  echo "Filesystem helper followed a symlink outside the workspace" >&2
+  exit 1
+fi
+
+if docker exec -i "$CONTAINER" /usr/local/bin/grokbot-fs <<'JSON'
+{"operation":"read","path":"../../etc/passwd"}
+JSON
+then
+  echo "Filesystem helper accepted a path traversal attempt" >&2
+  exit 1
+fi
+
 echo "Desktop smoke test passed: X11, x11vnc, noVNC page, Playwright CDP interaction, loopback publishing and UID $USER_ID."
