@@ -76,6 +76,11 @@ function fakeFetch() {
         desktops: [{ id: '10000000-0000-4000-8000-000000000001', agentId: 'agent-a', status: 'running', browserPort: 26001 }]
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
+    if (String(url).endsWith('/json/version')) {
+      return new Response(JSON.stringify({
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/test-browser-id'
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
     return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
   };
 }
@@ -155,7 +160,7 @@ test('navigation and actions require central approval and return a fresh screens
   assert.equal(clicked.ok, true);
   assert.equal(clicked.data.actionVerifiedBy, 'post-action DOM and screenshot');
   assert.ok(approvals.some((entry) => entry.toolId === 'browser.click'));
-  assert.ok(fake.calls.some((call) => call.startsWith('connect:http://127.0.0.1:26001')));
+  assert.ok(fake.calls.some((call) => call.startsWith('connect:ws://127.0.0.1:26001/devtools/browser/test-browser-id')));
 });
 
 test('blocks ambiguous locators and verifies field contents after fill', async () => {

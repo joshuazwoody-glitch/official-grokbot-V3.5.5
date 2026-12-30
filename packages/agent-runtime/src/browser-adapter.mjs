@@ -246,7 +246,27 @@ export function createPlaywrightBrowserAdapter(options = {}) {
         throw new Error('Assigned desktop does not expose a valid loopback browser port');
       }
       const type = await getChromium();
-      const browser = await type.connectOverCDP('http://127.0.0.1:' + desktop.browserPort, { timeout: 15_000 });
+      const discoveryResponse = await fetchImpl(
+        'http://127.0.0.1:' + desktop.browserPort + '/json/version',
+        { signal, redirect: 'error' }
+      );
+      if (!discoveryResponse.ok) {
+        throw new Error('Chromium DevTools discovery returned HTTP ' + discoveryResponse.status);
+      }
+      const discovery = await discoveryResponse.json();
+      let websocket;
+      try { websocket = new URL(discovery.webSocketDebuggerUrl); }
+      catch { throw new Error('Chromium returned an invalid DevTools WebSocket URL'); }
+      if (websocket.protocol !== 'ws:' ||
+          !/^\\/devtools\\/browser\\/[A-Za-z0-9-]+$/.test(websocket.pathname) ||
+          websocket.username || websocket.password || websocket.search || websocket.hash) {
+        throw new Error('Chromium returned an unsafe DevTools WebSocket endpoint');
+      }
+      // Chromium keeps CDP bound to container loopback. The per-desktop relay
+      // is published only on host loopback, so remap only the WS authority.
+      websocket.hostname = '127.0.0.1';
+      websocket.port = String(desktop.browserPort);
+      const browser = await type.connectOverCDP(websocket.toString(), { timeout: 15_000 });
       const context = browser.contexts()[0];
       if (!context) {
         await browser.close();
