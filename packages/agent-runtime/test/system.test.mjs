@@ -152,7 +152,37 @@ test('composes agent loop, registry, desktop adapter, task store and artifact/au
 test('agent config, conversation and task history survive a system restart', async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-restart-'));
   const desktop = await fakeDesktopManager(t);
-  const model = 
+  const model = {
+    respond: async () => ({
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'persisted answer' }] }]
+    })
+  };
+  const first = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
+  });
+  await first.registerAgent('agent-system', { name: 'Quinn' });
+  await first.runTurn({ agentId: 'agent-system', taskId: 'task-restart-1', input: 'Remember this turn.' });
+  await first.close();
+
+  const second = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
+  });
+  t.after(async () => {
+    await second.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const restoreReport = await second.initialize();
+  assert.deepEqual(restoreReport.restoredAgents, ['agent-system']);
+  const config = await second.getAgentConfig('agent-system');
+  assert.ok(second.discoverTools('agent-system').some((tool) => tool.id === 'desktop.screenshot'));
+  assert.ok(second.discoverTools('agent-system').some((tool) => tool.id === 'browser.inspect'));
+  assert.equal(config.name, 'Quinn');
+  const history = await second.agentStore.loadHistory('agent-system');
+  assert.ok(history.some((item) => item.content === 'Remember this turn.'));
+  assert.ok(history.some((item) => item.content?.[0]?.text === 'persisted answer'));
+  assert.equal((await second.getTask('agent-system', 'task-restart-1')).status, 'completed');
+});
+
 async function within(label, promise, timeoutMs = 15000) {
   let timer;
   try {
@@ -176,7 +206,7 @@ test('filesystem tools run through the agent runtime inside the agent-owned desk
       requests.push(request);
       if (requests.length === 1) {
         const writeTool = request.tools.find((tool) => tool.name.startsWith('grokbot_filesystem_write_'));
-        assert.ok(writeTool);
+        assert.ok(writeTool, 'assigned filesystem.write tool should be exposed to the agent');
         return {
           output: [{
             type: 'function_call',
@@ -221,7 +251,7 @@ test('filesystem tools run through the agent runtime inside the agent-owned desk
   assert.ok(toolIds.includes('filesystem.read'));
   assert.ok(toolIds.includes('filesystem.search'));
   assert.ok(toolIds.includes('filesystem.write'));
-  assert.ok(toolIds.includes('filesystem.delete'), 'filesystem delete is assigned but always approval-gated');
+  assert.ok(toolIds.includes('filesystem.delete'), 'delete is available only behind the approval gate');
 
   const result = await within('filesystem agent turn', system.runTurn({
     agentId: 'agent-system',
@@ -232,6 +262,7 @@ test('filesystem tools run through the agent runtime inside the agent-owned desk
   assert.equal(result.toolCalls, 1);
   assert.equal(desktop.workspace.get('agent-system:src/main.mjs'), 'export const value = 42;');
   const fileCall = desktop.calls.find((call) => call.url.endsWith('/files'));
+  assert.ok(fileCall);
   assert.equal(fileCall.agent, 'agent-system');
   assert.equal(fileCall.auth, 'Bearer ' + TOKEN);
   assert.deepEqual(fileCall.body, {
@@ -252,36 +283,6 @@ test('filesystem tools run through the agent runtime inside the agent-owned desk
   }));
   assert.equal(search.ok, true);
   assert.equal(search.data.results[0].path, 'src/main.mjs');
-});
-{
-    respond: async () => ({
-      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'persisted answer' }] }]
-    })
-  };
-  const first = createGrokBotSystem({
-    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
-  });
-  await first.registerAgent('agent-system', { name: 'Quinn' });
-  await first.runTurn({ agentId: 'agent-system', taskId: 'task-restart-1', input: 'Remember this turn.' });
-  await first.close();
-
-  const second = createGrokBotSystem({
-    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
-  });
-  t.after(async () => {
-    await second.close();
-    await fs.rm(dataDir, { recursive: true, force: true });
-  });
-  const restoreReport = await second.initialize();
-  assert.deepEqual(restoreReport.restoredAgents, ['agent-system']);
-  const config = await second.getAgentConfig('agent-system');
-  assert.ok(second.discoverTools('agent-system').some((tool) => tool.id === 'desktop.screenshot'));
-  assert.ok(second.discoverTools('agent-system').some((tool) => tool.id === 'browser.inspect'));
-  assert.equal(config.name, 'Quinn');
-  const history = await second.agentStore.loadHistory('agent-system');
-  assert.ok(history.some((item) => item.content === 'Remember this turn.'));
-  assert.ok(history.some((item) => item.content?.[0]?.text === 'persisted answer'));
-  assert.equal((await second.getTask('agent-system', 'task-restart-1')).status, 'completed');
 });
 
 test('MCP execution is composed through the registry and sensitive calls wait for human approval', async (t) => {
