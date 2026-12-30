@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, open, readFile, stat } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -76,6 +76,8 @@ export function createFileToolStore(options = {}) {
   async function ensureDirectories() {
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
     await mkdir(artifactsDir, { recursive: true, mode: 0o700 });
+    await chmod(dataDir, 0o700);
+    await chmod(artifactsDir, 0o700);
   }
 
   async function appendJsonLine(target, record) {
@@ -134,6 +136,7 @@ export function createFileToolStore(options = {}) {
     const target = path.join(artifactsDir, traceId + '.json');
     const handle = await open(target, 'wx', 0o600);
     try {
+      await handle.chmod(0o600);
       await handle.writeFile(serialized, 'utf8');
       await handle.sync();
     } finally {

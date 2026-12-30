@@ -37,7 +37,7 @@ Retry classes: never, safe-idempotent, and idempotency-key-required. No generic 
 
 ## Result envelope
 
-Include ok, toolId, toolVersion, traceId, startedAt, finishedAt, durationMs, data or typed error, and optional artifact/source references. Large outputs are stored as protected artifacts before returning a bounded summary; record bytes and digest.
+Include ok, toolId, toolVersion, traceId, startedAt, finishedAt, durationMs, data or typed error, and optional artifact/source references. Large outputs are stored as protected artifacts by the file-store adapter before returning a bounded result record; record bytes and digest.
 
 ## Chaining and agent tool intelligence
 
@@ -57,7 +57,7 @@ Manifest declares ID/version, origin, publisher, license, hashes, platform, perm
 
 ## Current implementation boundary
 
-The first package is an in-memory registry and executor contract with callbacks for audit and result persistence. It does not yet include a database catalog, MCP transport supervisor, OAuth vault, marketplace, dashboard, durable audit store, or artifact storage. Its tests use local executor functions; they do not claim any external integration is live.
+The registry remains in-memory for descriptor/executor registration, and now has a file-backed persistence adapter for audit events, task-linked results, and large-result artifacts. The adapter uses bounded JSONL logs and per-trace JSON artifacts with SHA-256 integrity checks, serialized writes, default sensitive-field redaction, and agent-scoped reads. It does not yet include a database-backed catalog, SQLite transactions, multi-process/distributed coordination, log rotation/retention, MCP dashboard, OAuth vault, marketplace, or registry dashboard integration. Its tests use local executor functions; they do not claim any external integration is live.
 
 ## Acceptance suite
 

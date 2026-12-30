@@ -1,6 +1,6 @@
 # Blockers
 
-No confirmed implementation blocker currently requires owner input.
+No confirmed implementation blocker currently requires owner input. The JSONL persistence adapter is local/single-process; SQLite migration, multi-process coordination and retention are planned.
 
 ## Verification and environment limitations
 

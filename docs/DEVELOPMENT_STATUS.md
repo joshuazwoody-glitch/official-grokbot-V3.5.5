@@ -13,6 +13,7 @@ Last updated: 2026-12-30.
 - Added CORS support for the dashboard's agent identity header and a CI smoke script that starts the image with the POC's restrictions and verifies X11, x11vnc, noVNC HTTP, loopback publishing, and the unprivileged UID.
 - Added a dependency-light universal tool registry package with versioned descriptors, a bounded JSON Schema validator, category metadata, agent assignment/scopes, permission tiers, sensitive-operation approval binding, timeouts, cooperative cancellation, output/input limits, safe retry policies, idempotency keys, concurrency limits, structured errors, audit/result hooks, and reliability percentiles.
 - Added registry and manager acceptance tests.
+- Added a file-backed tool execution store: serialized audit/result JSONL writes, task-linked result queries, default sensitive-key redaction, large result artifacts, SHA-256 integrity checks, and agent-scoped artifact access.
 
 ## Verified in GitHub Actions
 
@@ -29,7 +30,7 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 
 ## Not yet implemented
 
-- Full persistent database-backed tool catalog, audit/event persistence, artifact store, marketplace and dashboard Tools/MCP screens.
+- Full database-backed tool catalog, SQLite transaction model, multi-process coordination, log rotation/retention, marketplace, and dashboard Tools/MCP screens. The current JSONL store is a single-process local adapter.
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
 - Playwright browser service, safe isolated terminal execution, clipboard/window tools, richer desktop automation.

@@ -10,6 +10,7 @@ Last updated: 2026-12-30.
 | Earlier CI debugging runs | FAIL, corrected | Runs 52786873326, 52787166183 and 52787287673 exposed incorrect test assertions and an over-escaped key validator; subsequent fixes were verified |
 | Desktop manager tests | PASS | Run 52788142987, commit 1ccbdd8, Node v22.24.0: 10 passed, 0 failed |
 | Universal tool registry tests | PASS | Run 52788142987, commit 1ccbdd8, Node v22.24.0: 15 passed, 0 failed |
+| File-backed tool store tests | PENDING | Added persistence, task-filtering, agent-boundary, redaction, artifact-integrity, and concurrent append tests; await CI |
 | Docker GUI image build | PASS | Run 52788142987: `docker build -t grokbot-desktop:dev ./runtimes/docker-desktop` completed |
 | Container/noVNC smoke | PASS | Run 52788142987: X11 available, x11vnc running, noVNC page served, host publishing bound to 127.0.0.1, and UID 10001 verified |
 | Interactive browser session on Windows | NOT RUN | Requires the target Windows/Docker host |
