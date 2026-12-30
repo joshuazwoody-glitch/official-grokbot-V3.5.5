@@ -1,0 +1,279 @@
+import http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { createGrokBotSystem } from '../../../packages/agent-runtime/src/system.mjs';
+
+const LOOPBACK = new Set(['127.0.0.1', '::1']);
+const MAX_BODY_BYTES = 64 * 1024;
+
+function sendJson(response, status, body, extraHeaders = {}) {
+  const payload = JSON.stringify(body);
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    ...extraHeaders
+  });
+  response.end(payload);
+}
+
+function authorized(request, token) {
+  const header = request.headers.authorization ?? '';
+  if (!header.startsWith('Bearer ')) return false;
+  const actual = Buffer.from(header.slice(7));
+  const expected = Buffer.from(token);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+async function readJson(request) {
+  const chunks = [];
+  let bytes = 0;
+  let tooLarge = false;
+  for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY_BYTES) {
+      tooLarge = true;
+      chunks.length = 0;
+      continue;
+    }
+    if (!tooLarge) chunks.push(chunk);
+  }
+  if (tooLarge) {
+    const error = new Error('Request body exceeds 64 KiB');
+    error.status = 413;
+    throw error;
+  }
+  if (!bytes) return {};
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+    return value;
+  } catch {
+    const error = new Error('Request body must be a JSON object');
+    error.status = 400;
+    throw error;
+  }
+}
+
+function routeParams(pathname, expression) {
+  const match = pathname.match(expression);
+  if (!match) return null;
+  try { return match.slice(1).map((item) => decodeURIComponent(item)); }
+  catch {
+    const error = new Error('Malformed URL encoding');
+    error.status = 400;
+    throw error;
+  }
+}
+
+function requireOnlyKeys(body, keys) {
+  const unexpected = Object.keys(body).filter((key) => !keys.includes(key));
+  if (unexpected.length) {
+    const error = new Error('Unexpected request properties: ' + unexpected.join(', '));
+    error.status = 400;
+    throw error;
+  }
+}
+
+function fail(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  throw error;
+}
+
+export function createRuntimeHost(options = {}) {
+  const token = options.token ?? process.env.GROKBOT_RUNTIME_TOKEN;
+  if (typeof token !== 'string' || token.length < 32) {
+    throw new Error('GROKBOT_RUNTIME_TOKEN must be a random secret of at least 32 characters');
+  }
+  const host = options.host ?? process.env.GROKBOT_RUNTIME_HOST ?? '127.0.0.1';
+  if (!LOOPBACK.has(host)) throw new Error('Runtime host must bind to a loopback address');
+  const port = Number(options.port ?? process.env.GROKBOT_RUNTIME_PORT ?? 8891);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid runtime port');
+  const allowedOrigins = new Set(options.allowedOrigins ?? (process.env.GROKBOT_RUNTIME_ALLOWED_ORIGINS ?? '')
+    .split(',').map((value) => value.trim()).filter(Boolean));
+  const system = options.system ?? createGrokBotSystem({
+    ...(options.systemOptions ?? {}),
+    onApprovalPending: async (approval) => {
+      await options.systemOptions?.onApprovalPending?.(approval);
+      await options.onApprovalPending?.(approval);
+    }
+  });
+
+  async function handle(request, response) {
+    try {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      if (request.method === 'GET' && url.pathname === '/health') {
+        return sendJson(response, 200, { ok: true, service: 'grokbot-runtime-host', version: 1 });
+      }
+
+      const origin = request.headers.origin;
+      if (origin) {
+        if (!allowedOrigins.has(origin)) fail(403, 'Origin is not allowed');
+        response.setHeader('access-control-allow-origin', origin);
+        response.setHeader('vary', 'Origin');
+        response.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+        response.setHeader('access-control-allow-headers', 'Authorization, Content-Type');
+        response.setHeader('access-control-max-age', '600');
+        if (request.method === 'OPTIONS') {
+          response.writeHead(204);
+          response.end();
+          return;
+        }
+      }
+      if (!authorized(request, token)) fail(401, 'Bearer token required');
+
+      if (request.method === 'GET' && url.pathname === '/agents') {
+        return sendJson(response, 200, { agents: await system.listAgents() });
+      }
+      if (request.method === 'POST' && url.pathname === '/agents') {
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['agentId', 'config']);
+        if (typeof body.agentId !== 'string') fail(400, 'agentId is required');
+        return sendJson(response, 201, await system.registerAgent(body.agentId, body.config ?? {}));
+      }
+      if (request.method === 'GET' && url.pathname === '/mcp/servers') {
+        return sendJson(response, 200, { servers: system.listMcpServers() });
+      }
+      if (request.method === 'POST' && url.pathname === '/mcp/servers') {
+        const body = await readJson(request);
+        const connected = await system.connectMcpServer(body);
+        return sendJson(response, 201, connected);
+      }
+      if (request.method === 'GET' && url.pathname === '/approvals') {
+        return sendJson(response, 200, { approvals: system.listApprovals() });
+      }
+
+      const approvalId = routeParams(url.pathname, /^\/approvals\/([^/]+)$/);
+      if (request.method === 'POST' && approvalId) {
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['decision']);
+        if (!['approve', 'deny'].includes(body.decision)) fail(400, 'decision must be approve or deny');
+        const result = system.resolveApproval(approvalId[0], body.decision);
+        if (!result) fail(404, 'Approval not found or already resolved');
+        return sendJson(response, 200, { ok: true, approval: result });
+      }
+
+      const toolsParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/tools$/);
+      if (request.method === 'GET' && toolsParams) {
+        return sendJson(response, 200, { tools: system.discoverTools(toolsParams[0]) });
+      }
+
+      const desktopParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/desktop$/);
+      if (request.method === 'POST' && desktopParams) {
+        const desktop = await system.ensureDesktop(desktopParams[0]);
+        return sendJson(response, 200, { desktop });
+      }
+
+      const turnParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/turn$/);
+      if (request.method === 'POST' && turnParams) {
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['input', 'taskId', 'model']);
+        if (typeof body.input !== 'string' || !body.input.trim()) fail(400, 'input must be a non-empty string');
+        if (body.taskId !== undefined && (typeof body.taskId !== 'string' || body.taskId.length > 128)) {
+          fail(400, 'taskId must be a string no longer than 128 characters');
+        }
+        if (body.model !== undefined && (typeof body.model !== 'string' || body.model.length > 128)) {
+          fail(400, 'model must be a string no longer than 128 characters');
+        }
+        const result = await system.runTurn({
+          agentId: turnParams[0],
+          input: body.input,
+          ...(body.taskId ? { taskId: body.taskId } : {}),
+          ...(body.model ? { model: body.model } : {})
+        });
+        return sendJson(response, result.ok ? 200 : 409, { result });
+      }
+
+      const tasksParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/tasks$/);
+      if (request.method === 'GET' && tasksParams) {
+        return sendJson(response, 200, { tasks: await system.listTasks(tasksParams[0]) });
+      }
+
+      const taskParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/tasks\/([^/]+)$/);
+      if (request.method === 'GET' && taskParams) {
+        const task = await system.getTask(taskParams[0], taskParams[1]);
+        if (!task) fail(404, 'Task not found');
+        return sendJson(response, 200, { task });
+      }
+
+      const resultsParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/tool-results$/);
+      if (request.method === 'GET' && resultsParams) {
+        const taskId = url.searchParams.get('taskId') ?? undefined;
+        return sendJson(response, 200, {
+          results: await system.listToolResults(resultsParams[0], { taskId })
+        });
+      }
+
+      const resultParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/tool-results\/([^/]+)$/);
+      if (request.method === 'GET' && resultParams) {
+        const result = await system.getToolResult(resultParams[0], resultParams[1]);
+        if (!result) fail(404, 'Tool result not found');
+        return sendJson(response, 200, { result });
+      }
+
+      const artifactParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/artifacts\/([^/]+)$/);
+      if (request.method === 'GET' && artifactParams) {
+        const artifact = await system.readToolArtifact(artifactParams[0], artifactParams[1]);
+        if (artifact === null) fail(404, 'Artifact not found for this agent');
+        return sendJson(response, 200, { artifact });
+      }
+
+      const mcpHealthParams = routeParams(url.pathname, /^\/mcp\/servers\/([^/]+)\/agents\/([^/]+)\/health$/);
+      if (request.method === 'GET' && mcpHealthParams) {
+        return sendJson(response, 200, {
+          health: system.mcpHealth(mcpHealthParams[0], mcpHealthParams[1])
+        });
+      }
+
+      fail(404, 'Route not found');
+    } catch (error) {
+      const status = Number.isInteger(error?.status) ? error.status : 500;
+      const message = status === 500 ? 'Internal runtime host error' : String(error.message);
+      if (!response.headersSent) sendJson(response, status, { ok: false, error: message });
+      else response.destroy();
+    }
+  }
+
+  const server = http.createServer((request, response) => { void handle(request, response); });
+  return {
+    system,
+    server,
+    handle,
+    listen: () => new Promise((resolve, reject) => {
+      const onError = (error) => { server.off('listening', onListening); reject(error); };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve(server.address());
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(port, host);
+    }),
+    close: async () => {
+      if (server.listening) await new Promise((resolve, reject) =>
+        server.close((error) => error ? reject(error) : resolve())
+      );
+      await system.close?.();
+    }
+  };
+}
+
+async function main() {
+  const host = createRuntimeHost();
+  const address = await host.listen();
+  console.log('[grokbot] runtime host listening on http://' + host.server.address().address + ':' + address.port);
+  const shutdown = () => { void host.close().finally(() => process.exit(0)); };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+const thisFile = fileURLToPath(import.meta.url);
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === pathToFileURL(thisFile).href) {
+  main().catch((error) => {
+    console.error('[grokbot] runtime host failed:', error.message);
+    process.exitCode = 1;
+  });
+}
