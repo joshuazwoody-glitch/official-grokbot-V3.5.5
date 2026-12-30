@@ -505,8 +505,8 @@ export async function createDesktopManager(options = {}) {
         }
         const body = await readBody(request);
         if (!body || typeof body !== 'object' || Array.isArray(body) ||
-            Object.keys(body).some((key) => !['operation', 'path', 'content'].includes(key)) ||
-            !['list', 'stat', 'read', 'write', 'mkdir', 'delete'].includes(body.operation)) {
+            Object.keys(body).some((key) => !['operation', 'path', 'content', 'query'].includes(key)) ||
+            !['list', 'stat', 'read', 'write', 'mkdir', 'delete', 'search'].includes(body.operation)) {
           throw new HttpError(400, 'Filesystem request requires operation and optional relative path/content');
         }
         if (body.path !== undefined && (typeof body.path !== 'string' || body.path.length > 1024)) {
@@ -518,11 +518,19 @@ export async function createDesktopManager(options = {}) {
         if (body.operation !== 'write' && body.content !== undefined) {
           throw new HttpError(400, 'content is only accepted for write operations');
         }
+        if (body.operation === 'search' &&
+            (typeof body.query !== 'string' || body.query.length < 1 || body.query.length > 256)) {
+          throw new HttpError(400, 'search requires a query between 1 and 256 characters');
+        }
+        if (body.operation !== 'search' && body.query !== undefined) {
+          throw new HttpError(400, 'query is only accepted for search operations');
+        }
         try {
           const result = await dockerJson(desktop.container, {
             operation: body.operation,
             path: body.path ?? '.',
-            ...(body.content !== undefined ? { content: body.content } : {})
+            ...(body.content !== undefined ? { content: body.content } : {}),
+            ...(body.query !== undefined ? { query: body.query } : {})
           });
           return sendJson(response, 200, result);
         } catch (error) {

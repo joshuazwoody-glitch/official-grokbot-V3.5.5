@@ -9,6 +9,9 @@ ROOT = "/home/grokbot/workspace"
 MAX_READ = 512 * 1024
 MAX_WRITE = 128 * 1024
 MAX_ITEMS = 300
+MAX_SEARCH_FILES = 500
+MAX_SEARCH_RESULTS = 50
+MAX_SEARCH_DEPTH = 5
 O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
@@ -59,6 +62,88 @@ def parent_and_name(root_fd, value):
     parent = open_dir(root_fd, names[:-1])
     return parent, names[-1]
 
+def search_files(root_fd, path, query):
+    if not isinstance(query, str) or not (1 <= len(query) <= 256) or "\\x00" in query:
+        fail("Search query must contain 1-256 characters")
+    names = parts(path, allow_dot=True)
+    needle = query.casefold()
+    pending = [(names, 0)]
+    results = []
+    scanned = 0
+    truncated = False
+    while pending and scanned < MAX_SEARCH_FILES and len(results) < MAX_SEARCH_RESULTS:
+        current, depth = pending.pop()
+        try:
+            directory_fd = open_dir(root_fd, current)
+        except OSError:
+            continue
+        try:
+            try:
+                children = sorted(os.listdir(directory_fd))
+            except OSError:
+                continue
+            for name in children:
+                if scanned >= MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
+                    truncated = True
+                    break
+                if name in (".", "..") or "\\\\" in name:
+                    continue
+                try:
+                    meta = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                child_parts = current + [name]
+                if stat.S_ISLNK(meta.st_mode):
+                    continue
+                if stat.S_ISDIR(meta.st_mode):
+                    if depth < MAX_SEARCH_DEPTH:
+                        pending.append((child_parts, depth + 1))
+                    continue
+                if not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_READ:
+                    continue
+                scanned += 1
+                try:
+                    fd = os.open(name, os.O_RDONLY | O_NOFOLLOW, dir_fd=directory_fd)
+                    try:
+                        opened = os.fstat(fd)
+                        if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_READ:
+                            continue
+                        data = b""
+                        while len(data) <= MAX_READ:
+                            chunk = os.read(fd, min(65536, MAX_READ + 1 - len(data)))
+                            if not chunk:
+                                break
+                            data += chunk
+                        if len(data) > MAX_READ:
+                            continue
+                    finally:
+                        os.close(fd)
+                    text = data.decode("utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                for line_number, line in enumerate(text.splitlines(), 1):
+                    if needle in line.casefold():
+                        results.append({
+                            "path": "/".join(child_parts),
+                            "line": line_number,
+                            "excerpt": line[:200]
+                        })
+                        if len(results) >= MAX_SEARCH_RESULTS:
+                            truncated = True
+                            break
+        finally:
+            os.close(directory_fd)
+    if pending or scanned >= MAX_SEARCH_FILES:
+        truncated = True
+    return {
+        "ok": True,
+        "path": path,
+        "query": query,
+        "results": results,
+        "filesScanned": scanned,
+        "truncated": truncated
+    }
+
 def run(req):
     if not isinstance(req, dict):
         fail("Request must be a JSON object")
@@ -66,7 +151,9 @@ def run(req):
     path = req.get("path", ".")
     root_fd = open_root()
     try:
-        if op == "list":
+            if op == "search":
+            return search_files(root_fd, path, req.get("query"))
+    if op == "list":
             names = parts(path, allow_dot=True)
             fd = open_dir(root_fd, names)
             try:

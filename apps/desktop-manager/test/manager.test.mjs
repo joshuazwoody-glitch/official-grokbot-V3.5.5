@@ -333,6 +333,42 @@ test('desktop scroll validates bounds and enforces per-agent ownership', async (
   assert.ok(scrollCalls.some((args) => args.includes('5')));
 });
 
+test('filesystem search is agent-scoped, bounded and forwards only valid query values', async (t) => {
+  const { request, jsonCalls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const create = await request('/desktops', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ agentId: 'agent-search' })
+  });
+  const desktop = await create.json();
+  const headers = { ...auth, 'x-grokbot-agent': 'agent-search' };
+
+  const invalid = await request(`/desktops/${desktop.id}/files`, {
+    method: 'POST', headers, body: JSON.stringify({ operation: 'search', query: '' })
+  });
+  assert.equal(invalid.status, 400);
+  const invalidExtra = await request(`/desktops/${desktop.id}/files`, {
+    method: 'POST', headers, body: JSON.stringify({ operation: 'list', query: 'needle' })
+  });
+  assert.equal(invalidExtra.status, 400);
+
+  const wrongAgent = await request(`/desktops/${desktop.id}/files`, {
+    method: 'POST',
+    headers: { ...headers, 'x-grokbot-agent': 'agent-other' },
+    body: JSON.stringify({ operation: 'search', path: '.', query: 'needle' })
+  });
+  assert.equal(wrongAgent.status, 403);
+
+  const found = await request(`/desktops/${desktop.id}/files`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ operation: 'search', path: 'src', query: 'registry' })
+  });
+  assert.equal(found.status, 200);
+  assert.deepEqual(jsonCalls[0].payload, { operation: 'search', path: 'src', query: 'registry' });
+  assert.equal(jsonCalls[0].container, desktop.container);
+});
+
 test('filesystem API is restricted to the assigned agent and fixed workspace operations', async (t) => {
   const { request, jsonCalls } = await withServer(t);
   const headers = { authorization: `Bearer ${TOKEN}`, 'x-grokbot-agent': 'agent-fs' };
