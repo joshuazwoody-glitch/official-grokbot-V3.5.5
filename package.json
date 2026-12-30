@@ -3,12 +3,18 @@
   "private": true,
   "version": "0.1.0",
   "description": "Open-source multi-agent desktop automation platform",
-  "workspaces": ["apps/desktop-manager"],
-  "engines": { "node": ">=22.22.3" },
+  "workspaces": [
+    "apps/desktop-manager",
+    "packages/tool-system"
+  ],
+  "engines": {
+    "node": ">=22.22.3"
+  },
   "scripts": {
     "desktop:build": "docker build -t grokbot-desktop:dev ./runtimes/docker-desktop",
     "desktop:manager": "npm run start --workspace @grokbot/desktop-manager",
-    "desktop:test": "npm run test --workspace @grokbot/desktop-manager"
+    "desktop:test": "npm run test --workspace @grokbot/desktop-manager",
+    "tools:test": "npm run test --workspace @grokbot/tool-system"
   },
   "license": "Apache-2.0"
 }
