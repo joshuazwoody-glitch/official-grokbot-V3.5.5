@@ -275,6 +275,7 @@ export function createToolRegistry(options = {}) {
   const agentPolicies = new Map();
   const active = new Map();
   const metrics = new Map();
+  const authorizationContexts = new WeakMap();
   const requestApproval = options.requestApproval;
   const onAudit = options.onAudit ?? (async () => {});
   const onResult = options.onResult ?? (async () => {});
@@ -312,6 +313,42 @@ export function createToolRegistry(options = {}) {
       scopes: new Set(policy.scopes),
       maxPermissionLevel
     });
+  }
+
+  function assignAgentTool(agentId, toolId, options = {}) {
+    if (typeof agentId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(agentId)) {
+      throw new TypeError('Invalid agent ID');
+    }
+    if (typeof toolId !== 'string' || !toolId.trim()) throw new TypeError('Tool ID is required');
+    const scopes = options.scopes ?? [];
+    const maxPermissionLevel = options.maxPermissionLevel ?? 'read-only';
+    if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== 'string')) {
+      throw new TypeError('Agent tool scopes must be a string array');
+    }
+    if (!Object.hasOwn(PERMISSION_LEVELS, maxPermissionLevel)) throw new TypeError('Unknown maximum permission level');
+    let policy = agentPolicies.get(agentId);
+    if (!policy) {
+      policy = { toolIds: new Set(), scopes: new Set(), maxPermissionLevel };
+      agentPolicies.set(agentId, policy);
+    }
+    policy.toolIds.add(toolId);
+    for (const scope of scopes) policy.scopes.add(scope);
+    if (PERMISSION_LEVELS[maxPermissionLevel] > PERMISSION_LEVELS[policy.maxPermissionLevel]) {
+      policy.maxPermissionLevel = maxPermissionLevel;
+    }
+    return {
+      agentId,
+      toolIds: [...policy.toolIds],
+      scopes: [...policy.scopes],
+      maxPermissionLevel: policy.maxPermissionLevel
+    };
+  }
+
+  function verifyAuthorizationContext(context, expected = {}) {
+    if (!context || (typeof context !== 'object' && typeof context !== 'function')) return false;
+    const issued = authorizationContexts.get(context);
+    if (!issued) return false;
+    return Object.entries(expected).every(([key, value]) => issued[key] === value);
   }
 
   function setEnabled(id, version, enabled) {
@@ -433,11 +470,20 @@ export function createToolRegistry(options = {}) {
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         attempts = attempt;
         try {
+          const authorizationContext = Object.freeze({ type: 'grokbot-registry-authorization' });
+          authorizationContexts.set(authorizationContext, {
+            agentId: request.agentId,
+            taskId: request.taskId ?? null,
+            toolId: d.id,
+            toolVersion: d.version,
+            inputDigest
+          });
           data = await runWithDeadline(tool.execute, request.input, {
             agentId: request.agentId,
             taskId: request.taskId ?? null,
             traceId,
-            idempotencyKey: request.idempotencyKey ?? null
+            idempotencyKey: request.idempotencyKey ?? null,
+            authorizationContext
           }, d.execution.timeoutMs, request.signal);
           break;
         } catch (error) {
@@ -554,6 +600,8 @@ export function createToolRegistry(options = {}) {
   return {
     register,
     setAgentPolicy,
+    assignAgentTool,
+    verifyAuthorizationContext,
     setEnabled,
     setHealth,
     discover,

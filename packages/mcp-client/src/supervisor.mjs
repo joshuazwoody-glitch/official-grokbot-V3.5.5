@@ -369,7 +369,7 @@ export function createMcpSupervisor(options = {}) {
     return { serverId, agentId, tools, resources, resourceTemplates, prompts };
   }
 
-  async function invokeTool(serverId, agentId, toolName, args) {
+  async function invokeTool(serverId, agentId, toolName, args, authorizationContext = null) {
     const config = getConfig(serverId);
     const access = accessFor(config, agentId);
     const session = getSession(serverId, agentId);
@@ -386,7 +386,7 @@ export function createMcpSupervisor(options = {}) {
     const authorized = await authorizeTool({
       serverId, agentId, toolId: 'mcp.' + serverId + '.' + toolName,
       toolName, permissionLevel: policy.level, requiredScopes: policy.scopes,
-      requiresApproval: policy.requiresApproval, inputDigest
+      requiresApproval: policy.requiresApproval, inputDigest, authorizationContext
     });
     if (authorized !== true && authorized?.allowed !== true) {
       throw new McpError('MCP_TOOL_UNAUTHORIZED', 'Central tool policy denied this MCP tool call');
