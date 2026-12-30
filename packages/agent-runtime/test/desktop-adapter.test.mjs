@@ -43,7 +43,7 @@ test('registers desktop tools but discovers only explicitly assigned tools', asy
   adapter.assignAgent('agent-a', { allowDesktopControl: true });
   adapter.assignAgent('agent-b');
   assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id).sort(),
-    ['desktop.click', 'desktop.doubleClick', 'desktop.key', 'desktop.move', 'desktop.screenshot', 'desktop.scroll', 'desktop.type']);
+    ['desktop.click', 'desktop.double-click', 'desktop.key', 'desktop.move', 'desktop.screenshot', 'desktop.scroll', 'desktop.type']);
   assert.deepEqual(registry.discover('agent-b').map((tool) => tool.id), ['desktop.screenshot']);
 });
 
@@ -142,7 +142,7 @@ test('double-click and pointer movement are assigned controls with screenshot ve
   const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
   adapter.assignAgent('agent-a', { allowDesktopControl: true });
   const doubleClick = await registry.invoke({
-    toolId: 'desktop.doubleClick', version: '1.0.0', agentId: 'agent-a', taskId: 'task-double-click',
+    toolId: 'desktop.double-click', version: '1.0.0', agentId: 'agent-a', taskId: 'task-double-click',
     input: { x: 40, y: 50, button: 1 }
   });
   assert.equal(doubleClick.ok, true);
@@ -164,7 +164,7 @@ test('double-click and pointer movement are not discoverable without desktop-con
   const registry = createToolRegistry();
   const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
   adapter.assignAgent('agent-a');
-  for (const toolId of ['desktop.doubleClick', 'desktop.move']) {
+  for (const toolId of ['desktop.double-click', 'desktop.move']) {
     assert.ok(!registry.discover('agent-a').some((tool) => tool.id === toolId));
     const result = await registry.invoke({
       toolId, version: '1.0.0', agentId: 'agent-a', input: { x: 10, y: 20, button: 1 }
@@ -182,7 +182,7 @@ test('double-click and pointer movement are assigned controls with screenshot ve
   const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
   adapter.assignAgent('agent-a', { allowDesktopControl: true });
   const doubleClick = await registry.invoke({
-    toolId: 'desktop.doubleClick', version: '1.0.0', agentId: 'agent-a', taskId: 'task-double-click',
+    toolId: 'desktop.double-click', version: '1.0.0', agentId: 'agent-a', taskId: 'task-double-click',
     input: { x: 40, y: 50, button: 1 }
   });
   assert.equal(doubleClick.ok, true);
@@ -204,7 +204,7 @@ test('double-click and pointer movement are not discoverable without desktop-con
   const registry = createToolRegistry();
   const adapter = createDesktopRegistryAdapter({ registry, managerUrl: baseUrl, token: TOKEN });
   adapter.assignAgent('agent-a');
-  for (const toolId of ['desktop.doubleClick', 'desktop.move']) {
+  for (const toolId of ['desktop.double-click', 'desktop.move']) {
     assert.ok(!registry.discover('agent-a').some((tool) => tool.id === toolId));
     const result = await registry.invoke({
       toolId, version: '1.0.0', agentId: 'agent-a', input: { x: 10, y: 20, button: 1 }

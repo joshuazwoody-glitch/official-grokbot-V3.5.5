@@ -161,22 +161,7 @@ export function createDesktopRegistryAdapter(options = {}) {
           button: { type: 'integer', enum: [1, 2, 3] }
         }, required: ['x', 'y', 'button'], additionalProperties: false },
         (args, context) => action(context.agentId, 'click', args, context.signal), 'normal-execution', 'desktop:control'),
-      descriptorFor('desktop.doubleClick', 'Desktop double-click',
-        'Double-click a pixel on your assigned desktop and capture a fresh screenshot to verify the result.',
-        { type: 'object', properties: {
-          x: { type: 'integer', minimum: 0, maximum: 4095 },
-          y: { type: 'integer', minimum: 0, maximum: 4095 },
-          button: { type: 'integer', enum: [1, 2, 3] }
-        }, required: ['x', 'y', 'button'], additionalProperties: false },
-        (args, context) => action(context.agentId, 'double-click', args, context.signal), 'normal-execution', 'desktop:control'),
-      descriptorFor('desktop.move', 'Desktop move pointer',
-        'Move the pointer to a pixel on your assigned desktop and capture a fresh screenshot to verify the pointer location.',
-        { type: 'object', properties: {
-          x: { type: 'integer', minimum: 0, maximum: 4095 },
-          y: { type: 'integer', minimum: 0, maximum: 4095 }
-        }, required: ['x', 'y'], additionalProperties: false },
-        (args, context) => action(context.agentId, 'move', args, context.signal), 'normal-execution', 'desktop:control'),
-      descriptorFor('desktop.doubleClick', 'Desktop double-click',
+      descriptorFor('desktop.double-click', 'Desktop double-click',
         'Double-click a pixel on your assigned desktop and capture a fresh screenshot to verify the result.',
         { type: 'object', properties: {
           x: { type: 'integer', minimum: 0, maximum: 4095 },
@@ -226,7 +211,7 @@ export function createDesktopRegistryAdapter(options = {}) {
       scopes: ['desktop:read'], maxPermissionLevel: 'read-only'
     })];
     if (options.allowDesktopControl === true) {
-      for (const id of ['desktop.click', 'desktop.doubleClick', 'desktop.move', 'desktop.type', 'desktop.key', 'desktop.scroll']) {
+      for (const id of ['desktop.click', 'desktop.double-click', 'desktop.move', 'desktop.type', 'desktop.key', 'desktop.scroll']) {
         assigned.push(registry.assignAgentTool(agentId, id, {
           scopes: ['desktop:control'], maxPermissionLevel: 'normal-execution'
         }));
