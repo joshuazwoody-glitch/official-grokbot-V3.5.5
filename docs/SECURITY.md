@@ -59,3 +59,11 @@ Disable compromised tool/server, revoke credentials, stop affected desktops, pre
 - Browser network access is disabled by default. Administrators may configure exact hostnames through GROKBOT_BROWSER_ALLOWED_HOSTS; agents cannot change this policy. URLs and subresource requests are checked against the allowlist and DNS-resolved addresses.
 - DNS checks do not eliminate DNS rebinding or time-of-check/time-of-use risk. Enforce network egress through a dedicated proxy/firewall with destination pinning before untrusted browsing.
 - Navigation, clicks and form fills require central human approval. No arbitrary page JavaScript evaluation is exposed. Website text and links are untrusted content.
+
+## Workspace filesystem tools
+
+- Filesystem tools operate only inside the per-agent workspace directory in the assigned desktop container. The manager accepts a fixed operation vocabulary and does not accept host paths, mounts, executable names or arbitrary commands from agents.
+- The helper uses directory file descriptors and O_NOFOLLOW on opened path segments/files. Absolute paths, backslashes, parent traversal, empty internal components and symlinks are rejected or skipped. Reads are capped at 512 KiB; writes are capped at 128 KiB; only regular files can be deleted.
+- Read/list/stat/search grants are opt-in; write/mkdir require a separate workspace-write grant; delete requires explicit central human approval. Tool calls carry the agent ID and resolve only that agent's desktop record.
+- List results cap at 300 entries. Search caps depth at 5, visited directories at 100, scanned files at 500, returned matches at 50 and entries per directory at 300. The CI smoke checks actual content search in the desktop container.
+- This remains container-scoped trusted-local execution. Docker containers share the host kernel; it is not a hostile-code or public multi-tenant boundary.

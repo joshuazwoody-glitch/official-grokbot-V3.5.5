@@ -36,9 +36,15 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 - Full database-backed tool catalog, SQLite transaction model, multi-process coordination, log rotation/retention, marketplace, and dashboard Tools/MCP screens. The current JSONL store is a single-process local adapter.
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
-- Safe isolated terminal execution, scoped filesystem tools, clipboard/window tools, dashboard UI and Windows packaging. Playwright is implemented; full CI verification of the browser adapter and CDP smoke is still pending.
+- Safe isolated terminal execution, clipboard/window tools, dashboard UI, provider expansion and Windows packaging remain unfinished. Filesystem registry tools are implemented and verified by the last complete CI run; additional directory-count and live search-smoke hardening is in the current CI candidate.
 - Model-connected agent tool-planning loop, Quinn/Bob task DAG, provider routing, durable agent memory, and Windows packaging/updater.
 
 ## Verification rule
 
 GitHub Actions results verify the tests and Linux image/smoke environment stated above. They do not establish interactive Windows viewer behavior or multi-desktop host persistence. Do not claim features complete without their specific acceptance evidence.
+
+## Latest complete verification
+
+Run [52818373561](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52818373561), commit 905154c1fc3180b5d8610ccb1cb70e77074fd987, completed successfully. Desktop manager, tool registry, agent-runtime unit tests, system integration tests, runtime host, MCP supervisor, Docker image build and expanded desktop/browser smoke all passed. The system integration test verifies a model tool call writes a file to the agent-owned workspace, then reads and searches it through the authorized registry.
+
+The follow-up search-hardening revision cb67008fd52cbfc314353ab44307d6fb3eb41272 caps workspace search at 100 directories, 500 files, 50 matches, depth 5 and 300 entries per directory, and adds an in-container search smoke. Its CI verification is pending.

@@ -24,3 +24,6 @@ A successful CI smoke test verifies that the Linux container starts and serves i
 | Browser grant revoke tests | PENDING | Coverage added for disabling and explicit revocation of mutating browser tools while retaining read-only inspection |
 | Chromium CDP + Playwright smoke | PENDING | CI connects to Chromium in Docker, fills a field, clicks a button, verifies DOM state and captures a PNG |
 | Browser policy test correction | COMMITTED | Earlier failures were incorrect expectations (TOOL_UNAUTHORIZED and sorted read-only tool order); corrected on the feature branch |
+
+| Agent runtime + filesystem workspace integration | PASS | Run 52818373561, commit 905154c1fc3180b5d8610ccb1cb70e77074fd987: system test verifies a model function call writes src/main.mjs inside its own workspace, then reads and searches it; all software suites, Docker build and desktop/browser smoke passed |
+| Workspace search directory budget and real Docker smoke | PENDING | Commit cb67008fd52cbfc314353ab44307d6fb3eb41272 adds a 100-directory ceiling and validates search of ci/smoke.txt inside the running desktop container; run 52819435952 is in progress |

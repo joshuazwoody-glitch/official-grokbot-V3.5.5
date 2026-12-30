@@ -16,3 +16,6 @@
 | D-011 | Playwright attaches to Chromium in each desktop through loopback CDP | Accepted | Reuses the per-agent browser profile; host Playwright is only a control client |
 | D-012 | Browser network access is default-deny and exact-host allowlisted | Accepted | Host-controlled destination policy; the model cannot widen the allowlist |
 | D-013 | Browser navigation/click/fill require human approval | Accepted | External navigation and state-changing DOM actions are consequential operations |
+
+| D-016 | Filesystem operations are workspace-scoped and individually permissioned | Accepted | Agent file tools use the assigned desktop workspace via the fixed helper; reads and writes are opt-in and deletion is approval-gated |
+| D-017 | Workspace search has explicit directory/file/result budgets | Accepted | Limits traversal work and output size for untrusted repositories and documents |
