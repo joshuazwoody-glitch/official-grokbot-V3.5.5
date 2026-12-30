@@ -240,3 +240,34 @@ test('tool execution errors are returned as structured error envelopes', async (
   assert.equal(result.ok, false);
   assert.equal(result.error.code, 'UPSTREAM_UNAVAILABLE');
 });
+
+test('a rejected concurrent call cannot release another invocation active slot', async () => {
+  const registry = createToolRegistry();
+  const descriptor = {
+    ...echoDescriptor,
+    id: 'core.serial',
+    execution: { ...echoDescriptor.execution, maxConcurrent: 1, timeoutMs: 2000 }
+  };
+  let release;
+  let signalStarted;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  registry.register({
+    descriptor,
+    execute: async (input) => {
+      signalStarted();
+      return new Promise((resolve) => { release = () => resolve({ message: input.message }); });
+    }
+  });
+  registry.setAgentPolicy('agent-a', { toolIds: ['core.serial'], scopes: ['task:read'], maxPermissionLevel: 'read-only' });
+
+  const request = { toolId: 'core.serial', version: '1.0.0', agentId: 'agent-a', input: { message: 'first' } };
+  const first = registry.invoke(request);
+  await started;
+  const second = await registry.invoke({ ...request, input: { message: 'second' } });
+  assert.equal(second.error.code, 'TOOL_BUSY');
+
+  const third = await registry.invoke({ ...request, input: { message: 'third' } });
+  assert.equal(third.error.code, 'TOOL_BUSY');
+  release();
+  assert.equal((await first).ok, true);
+});
