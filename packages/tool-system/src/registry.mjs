@@ -11,6 +11,7 @@ export const PERMISSION_LEVELS = Object.freeze({
 const ENVIRONMENTS = new Set(['control-plane', 'desktop', 'worker', 'connector', 'mcp']);
 const RETRY_POLICIES = new Set(['never', 'safe-idempotent', 'idempotency-key-required']);
 const CLASSIFICATIONS = new Set(['public', 'internal', 'sensitive', 'restricted']);
+const CATEGORIES = new Set(['computer', 'browser', 'development', 'filesystem', 'web-research', 'integration', 'productivity', 'ai', 'custom']);
 const HEALTH_STATES = new Set(['healthy', 'degraded', 'unhealthy']);
 const SCHEMA_KEYS = new Set([
   'type', 'properties', 'required', 'additionalProperties', 'items',
@@ -194,6 +195,8 @@ function normalizeDescriptor(input) {
     throw new TypeError('security.redactFields must be a string array');
   }
 
+  descriptor.category ??= 'custom';
+  if (!CATEGORIES.has(descriptor.category)) throw new TypeError('Unknown tool category');
   descriptor.documentation ??= '';
   descriptor.health ??= 'healthy';
   descriptor.enabled ??= true;
@@ -236,6 +239,11 @@ async function runWithDeadline(execute, input, context, timeoutMs, externalSigna
   const onExternalAbort = () => controller.abort(new ToolError('TOOL_CANCELLED', 'Tool execution was cancelled'));
   if (externalSignal?.aborted) onExternalAbort();
   else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  if (controller.signal.aborted) {
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+    throw new ToolError('TOOL_CANCELLED', 'Tool execution was cancelled before it started');
+  }
 
   const abortPromise = new Promise((resolve, reject) => {
     if (controller.signal.aborted) reject(controller.signal.reason);
@@ -389,6 +397,8 @@ export function createToolRegistry(options = {}) {
 
       const approvalNeeded =
         d.security.requiresApproval ||
+        d.security.classification === 'sensitive' ||
+        d.security.classification === 'restricted' ||
         PERMISSION_LEVELS[d.permissions.level] >= PERMISSION_LEVELS['external-communication'];
       if (approvalNeeded) {
         if (typeof requestApproval !== 'function') {
@@ -530,7 +540,13 @@ export function createToolRegistry(options = {}) {
 
   function reliability(id, version) {
     const value = metrics.get(keyFor(id, version));
-    return value ? structuredClone(value) : null;
+    if (!value) return null;
+    const snapshot = structuredClone(value);
+    const sorted = [...snapshot.recentDurations].sort((a, b) => a - b);
+    const percentile = (p) => sorted.length ? sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)] : null;
+    snapshot.p50DurationMs = percentile(0.50);
+    snapshot.p95DurationMs = percentile(0.95);
+    return snapshot;
   }
 
   return {
