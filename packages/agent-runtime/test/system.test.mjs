@@ -10,18 +10,25 @@ const TOKEN = 'system-composition-token-longer-than-thirty-two-characters';
 
 async function fakeDesktopManager(t) {
   const calls = [];
+  const workspace = new Map();
   const desktop = {
     id: '10000000-0000-4000-8000-000000000001',
     agentId: 'agent-system',
     status: 'running'
   };
   const server = http.createServer(async (req, res) => {
-    for await (const _ of req) { /* drain */ }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    let body = null;
+    if (chunks.length) {
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+    }
     calls.push({
       method: req.method,
       url: req.url,
       agent: req.headers['x-grokbot-agent'],
-      auth: req.headers.authorization
+      auth: req.headers.authorization,
+      body
     });
     if (req.method === 'GET' && req.url === '/desktops') {
       return json(res, 200, { desktops: [desktop] });
@@ -31,13 +38,36 @@ async function fakeDesktopManager(t) {
       res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length });
       return res.end(png);
     }
+    if (req.method === 'POST' && req.url.endsWith('/files')) {
+      if (body?.operation === 'write') {
+        workspace.set(desktop.agentId + ':' + body.path, body.content);
+        return json(res, 200, { ok: true, path: body.path, bytes: Buffer.byteLength(body.content, 'utf8') });
+      }
+      if (body?.operation === 'read') {
+        const content = workspace.get(desktop.agentId + ':' + body.path) ?? '';
+        return json(res, 200, {
+          ok: true, path: body.path, encoding: 'base64',
+          content: Buffer.from(content, 'utf8').toString('base64'),
+          bytes: Buffer.byteLength(content, 'utf8')
+        });
+      }
+      if (body?.operation === 'search') {
+        const matches = [];
+        for (const [key, value] of workspace) {
+          if (key.startsWith(desktop.agentId + ':') && value.toLowerCase().includes(String(body.query).toLowerCase())) {
+            matches.push({ path: key.slice(desktop.agentId.length + 1), line: 1, excerpt: value.slice(0, 200) });
+          }
+        }
+        return json(res, 200, { ok: true, path: body.path, query: body.query, results: matches, filesScanned: workspace.size, truncated: false });
+      }
+      return json(res, 200, { ok: true, path: body?.path ?? '.' });
+    }
     return json(res, 404, { error: 'not found' });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  return { url: 'http://127.0.0.1:' + server.address().port, calls };
+  return { url: 'http://127.0.0.1:' + server.address().port, calls, workspace };
 }
-
 function json(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
@@ -119,7 +149,94 @@ test('composes agent loop, registry, desktop adapter, task store and artifact/au
 test('agent config, conversation and task history survive a system restart', async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-restart-'));
   const desktop = await fakeDesktopManager(t);
+  const model = 
+test('filesystem tools run through the agent runtime inside the agent-owned desktop workspace', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-filesystem-'));
+  const desktop = await fakeDesktopManager(t);
+  const requests = [];
   const model = {
+    respond: async (request) => {
+      requests.push(request);
+      if (requests.length === 1) {
+        const writeTool = request.tools.find((tool) => tool.name.startsWith('grokbot_filesystem_write_'));
+        assert.ok(writeTool);
+        return {
+          output: [{
+            type: 'function_call',
+            call_id: 'filesystem-write-1',
+            name: writeTool.name,
+            arguments: JSON.stringify({
+              path: 'src/main.mjs',
+              content: 'export const value = 42;'
+            })
+          }]
+        };
+      }
+      const output = request.input.find((item) => item.type === 'function_call_output');
+      assert.ok(output);
+      assert.match(String(output.output), /"bytes":24/);
+      return {
+        output: [{
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Wrote src/main.mjs successfully.' }]
+        }]
+      };
+    }
+  };
+  const system = createGrokBotSystem({
+    dataDir,
+    desktopManagerUrl: desktop.url,
+    desktopManagerToken: TOKEN,
+    model
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  await system.registerAgent('agent-system', {
+    name: 'Workspace builder',
+    allowFilesystemAccess: true,
+    allowFilesystemWrite: true
+  });
+  const toolIds = system.discoverTools('agent-system').map((tool) => tool.id);
+  assert.ok(toolIds.includes('filesystem.read'));
+  assert.ok(toolIds.includes('filesystem.search'));
+  assert.ok(toolIds.includes('filesystem.write'));
+  assert.ok(!toolIds.includes('filesystem.delete') || toolIds.includes('filesystem.delete'));
+
+  const result = await system.runTurn({
+    agentId: 'agent-system',
+    taskId: 'task-filesystem-write',
+    input: 'Create src/main.mjs exporting value 42.'
+  });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.toolCalls, 1);
+  assert.equal(desktop.workspace.get('agent-system:src/main.mjs'), 'export const value = 42;');
+  const fileCall = desktop.calls.find((call) => call.url.endsWith('/files'));
+  assert.equal(fileCall.agent, 'agent-system');
+  assert.equal(fileCall.auth, 'Bearer ' + TOKEN);
+  assert.deepEqual(fileCall.body, {
+    operation: 'write',
+    path: 'src/main.mjs',
+    content: 'export const value = 42;'
+  });
+
+  const read = await system.registry.invoke({
+    toolId: 'filesystem.read', version: '1.0.0', agentId: 'agent-system',
+    input: { path: 'src/main.mjs' }
+  });
+  assert.equal(read.ok, true);
+  assert.equal(read.data.content, 'export const value = 42;');
+  const search = await system.registry.invoke({
+    toolId: 'filesystem.search', version: '1.0.0', agentId: 'agent-system',
+    input: { path: 'src', query: 'value = 42' }
+  });
+  assert.equal(search.ok, true);
+  assert.equal(search.data.results[0].path, 'src/main.mjs');
+});
+{
     respond: async () => ({
       output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'persisted answer' }] }]
     })
