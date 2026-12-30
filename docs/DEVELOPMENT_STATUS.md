@@ -3,21 +3,31 @@
 Last updated: 2026-12-30.
 
 ## Completed
-- Confirmed target repo was empty before bootstrap; added README on main.
-- Created phase-0-docs-desktop-poc branch.
-- Audited Free-Grok-Bot license, third-party notices, package metadata, architecture, Docker Sandbox boundary, selected agent/tool/computer sources.
-- Added full Apache-2.0 project license and documented preservation of MIT donor notices; no donor source copied yet.
-- Added architecture, stack, roadmap, security, tool-system, MCP, audit, decision, progress, blocker and POC acceptance docs.
-- Added Docker XFCE/Xvfb/Chromium/noVNC desktop image.
-- Added authenticated loopback desktop manager with create/list/start/stop/delete, per-agent resource mapping, persistent home volumes, dedicated networks, bounded container resources, strict Origin allowlist, agent-scoped screenshots and fixed click/type/key actions.
-- Added fake-Docker API tests and GitHub Actions test/image-build workflow.
+
+- Confirmed target repository was empty before bootstrap; added a repository README on main and isolated implementation on phase-0-docs-desktop-poc.
+- Audited Free-Grok-Bot license, third-party notices, package metadata, architecture, Docker Sandbox boundary, and selected agent/tool/computer sources.
+- Added Apache-2.0 license for original GrokBot material and documented MIT notice preservation for any donor code; no donor source files have been copied yet.
+- Added Phase 0 architecture, stack, roadmap, security, universal tool, MCP, repository audit, acceptance, decision, blocker, status, test and next-step documentation.
+- Added the Debian/XFCE/Xvfb/Chromium/x11vnc/noVNC desktop image.
+- Added an authenticated loopback desktop manager with per-agent container/network/home volume, create/list/start/stop/delete, persistent metadata, bounded container resources, strict Origin allowlist, PNG screenshot, and agent-scoped click/type/key operations.
+- Added manager fake-Docker tests and a GitHub Actions workflow that runs manager tests, registry tests, and a real Docker image build.
+- Added a dependency-light universal tool registry package with versioned descriptors, a bounded JSON Schema validator, category metadata, agent assignment/scopes, permission tiers, sensitive-operation approval binding, timeouts, cooperative cancellation, output/input limits, safe retry policies, idempotency keys, concurrency limits, structured errors, audit/result hooks, and reliability percentiles.
+- Added registry tests for discovery, success, malformed input, authorization, approvals, redaction, digest binding, cancellation, timeout, retries, idempotency, error results, metrics and concurrency limits.
 
 ## In progress
-- GitHub Actions verification is queued; prior commits' runs were cancelled by concurrency as newer commits superseded them.
-- Real Docker build/viewer and two-desktop persistence/isolation smoke tests require a Docker host.
+
+- Obtain an uninterrupted GitHub Actions run for the consolidated feature-branch revision. Earlier runs were cancelled as newer commits superseded them before test steps started; they are not test failures or passes.
+- Run a real Docker image build and live noVNC/viewer smoke test on a Docker-capable host.
+- Verify two-desktop persistence and isolation on a real Docker host.
 
 ## Not yet implemented
-Main dashboard, complete universal registry runtime, full MCP client, OAuth/connector vault, desktop input/screenshot tools, Playwright service, Quinn/Bob runtime, provider routing, durable agent memory, marketplace and Windows packaging.
+
+- Full persistent database-backed tool catalog, audit/event persistence, artifact store, marketplace and dashboard Tools/MCP screens.
+- MCP client supervisor and live stdio/Streamable HTTP integrations.
+- OAuth/connector credential vault and individual connector adapters.
+- Playwright browser service, safe isolated terminal execution, clipboard/window tools, richer desktop automation.
+- Model-connected agent runtime and tool-planning loop, Quinn/Bob task DAG, provider routing, durable agent memory, Windows packaging and updater.
 
 ## Verification rule
-Source creation is not compilation. Tests are marked PASS only after actual execution in a runtime. Docker integration tests are distinct from fake-runner tests.
+
+Source creation is not compilation or execution. Tests are marked PASS only after actual command output or a successful CI job is inspected. Fake-runner tests do not replace Docker-host integration tests.

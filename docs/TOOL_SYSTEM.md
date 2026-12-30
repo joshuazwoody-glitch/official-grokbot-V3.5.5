@@ -4,7 +4,7 @@ The desktop manager is one adapter. The general registry, MCP supervisor, market
 
 ## Registry descriptor
 
-Every installed tool has a stable namespaced ID and immutable versioned descriptor:
+Every installed tool has a stable namespaced ID and immutable versioned descriptor, including a category from the supported tool taxonomy:
 - ID, name, description, version, docs and provenance.
 - Input and output JSON Schemas.
 - Permission level, detailed scopes and security classification.
@@ -14,7 +14,7 @@ Every installed tool has a stable namespaced ID and immutable versioned descript
 - Health state, last success/failure, error rate and latency percentiles.
 - Enabled/disabled state and compatibility.
 
-Only enabled descriptors authorized for the current agent/task are exposed to its model. Discovery is dynamic; invocation always re-checks authorization.
+Only enabled descriptors authorized for the current agent/task are exposed to its model. Discovery is dynamic; invocation always re-checks authorization. The first registry package is dependency-light and supports a deliberately bounded JSON Schema subset; additional keywords and standards conformance must be added and tested before adapters require them.
 
 ## Categories
 
@@ -33,7 +33,7 @@ Adapters are grouped as computer, browser, development, filesystem, web research
 9. Persist compact result and optional protected artifact, metrics and audit event.
 10. Return structured result or actionable error.
 
-Retry classes: never, safe-idempotent, and idempotency-key-required. No generic retry for unknown side effects.
+Retry classes: never, safe-idempotent, and idempotency-key-required. No generic retry for unknown side effects. Cancellation is cooperative: each executor must honor the supplied AbortSignal, or use a worker/process boundary that can be terminated.
 
 ## Result envelope
 
@@ -54,6 +54,10 @@ Track call volume, success, typed failures, timeout/cancel, p50/p95 duration and
 ## Marketplace and skills
 
 Manifest declares ID/version, origin, publisher, license, hashes, platform, permissions, tools, dependencies and update policy. Installation is explicit. Review provenance, signatures/hashes, licenses and requested permissions; sandbox execution; pin versions; support disable/uninstall/rollback. MCP and skill formats are not trust guarantees.
+
+## Current implementation boundary
+
+The first package is an in-memory registry and executor contract with callbacks for audit and result persistence. It does not yet include a database catalog, MCP transport supervisor, OAuth vault, marketplace, dashboard, durable audit store, or artifact storage. Its tests use local executor functions; they do not claim any external integration is live.
 
 ## Acceptance suite
 

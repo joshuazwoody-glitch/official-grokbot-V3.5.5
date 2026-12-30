@@ -1,14 +1,13 @@
 # Blockers
 
-No unresolved implementation blocker is confirmed. Automated verification has not completed yet.
+No confirmed implementation blocker currently requires owner input.
 
-## Host-side verification pending
+## Verification and environment limitations
 
-- GitHub Actions run 52785769133 for branch commit 6409ca32 was queued at the last status check; earlier branch runs were cancelled by the concurrency rule. Test/build outcome is not yet known.
-- The local clone attempt failed before tests could run because this execution environment could not resolve github.com. This is an environment/network limitation, not a project-code test failure.
-- Docker image build and viewer checks require a host with Docker Linux containers.
-- This session has not executed Node.js or Docker on the user's Windows PC. No claim is made that the POC runs on that device.
-- Container-only isolation is not approved for hostile code or public multi-tenant deployments. VM isolation and a viewer authentication proxy remain security work.
+- Several GitHub Actions runs were cancelled by the feature branch's cancel-in-progress concurrency rule when subsequent commits arrived. They were cancelled before test steps ran; no code conclusion can be inferred from them. The consolidated branch revision is intended to receive a clean run.
+- A local clone attempt in this session failed before any project code ran because the execution environment could not resolve github.com. This is an environment/network limitation, not a project test failure.
+- The Docker image build, live desktop viewer, two-agent container isolation and persistence checks require a Docker-capable host. They have not been performed on the user's Windows PC.
+- Container-only isolation is approved for trusted local development only. Hostile-code and public multi-tenant use require a stronger VM boundary and a viewer authentication proxy.
 
 ## Escalation template
 
@@ -24,4 +23,4 @@ No unresolved implementation blocker is confirmed. Automated verification has no
 9. Possible solutions and tradeoffs:
 10. Exact question:
 
-Keep blocked work documented while continuing independent tasks.
+Keep blocked work documented while continuing independent tasks. Do not escalate a missing local Docker daemon or cancelled CI run as if it were a code failure.

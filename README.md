@@ -33,7 +33,7 @@ See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desk
 - [Architecture](docs/ARCHITECTURE.md)
 - [Repository and donor audit](docs/REPO_AUDIT.md)
 - [Technology decisions](docs/TECH_STACK.md)
-- [Universal tool system](docs/TOOL_SYSTEM.md)
+- [Universal tool system](docs/TOOL_SYSTEM.md) — initial registry package is implemented; full adapters, persistence and dashboard remain in progress.
 - [MCP integration plan](docs/MCP.md)
 - [Security model](docs/SECURITY.md)
 - [Roadmap](docs/ROADMAP.md)

@@ -404,7 +404,7 @@ export async function createDesktopManager(options = {}) {
             command = ['xdotool', 'type', '--clearmodifiers', '--delay', '1', '--', body.text];
           } else {
             if (!body || Object.keys(body).some((key) => key !== 'keys') ||
-                typeof body.keys !== 'string' || !/^[A-Za-z0-9_+]{1,64}$/.test(body.keys)) {
+                typeof body.keys !== 'string' || !/^[A-Za-z0-9_]+(?:\\+[A-Za-z0-9_]+)*$/.test(body.keys)) {
               throw new HttpError(400, 'Key action requires a safe key name or combination');
             }
             command = ['xdotool', 'key', '--clearmodifiers', body.keys];
