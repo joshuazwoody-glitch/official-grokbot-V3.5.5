@@ -332,7 +332,7 @@ test('disabling desktop control revokes previously granted click/type/key tools'
   assert.ok(system.discoverTools('agent-system').some((tool) => tool.id === 'desktop.click'));
   await system.registerAgent('agent-system', { allowDesktopControl: false });
   const tools = system.discoverTools('agent-system').map((tool) => tool.id);
-  assert.deepEqual(tools, ['desktop.screenshot']);
+  assert.deepEqual(tools, ['browser.inspect', 'browser.screenshot', 'browser.tabs', 'desktop.screenshot']);
 });
 
 test('browser control grants are opt-in and revoked when an agent is downgraded', async (t) => {
@@ -363,4 +363,29 @@ test('browser control grants are opt-in and revoked when an agent is downgraded'
   assert.ok(!disabled.includes('browser.navigate'));
   assert.ok(!disabled.includes('browser.click'));
   assert.ok(!disabled.includes('browser.fill'));
+});
+
+test('revoking one browser control tool disables all mutating browser tools but keeps read access', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-browser-revoke-'));
+  const desktop = await fakeDesktopManager(t);
+  const system = createGrokBotSystem({
+    dataDir,
+    desktopManagerUrl: desktop.url,
+    desktopManagerToken: TOKEN,
+    model: { respond: async () => ({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] }) }
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  await system.registerAgent('agent-system', { allowBrowserControl: true });
+  assert.ok(system.discoverTools('agent-system').some((tool) => tool.id === 'browser.navigate'));
+  await system.revokeTool('agent-system', 'browser.click');
+  const ids = system.discoverTools('agent-system').map((tool) => tool.id);
+  assert.ok(ids.includes('browser.inspect'));
+  assert.ok(ids.includes('browser.tabs'));
+  assert.ok(ids.includes('browser.screenshot'));
+  assert.ok(!ids.includes('browser.navigate'));
+  assert.ok(!ids.includes('browser.click'));
+  assert.ok(!ids.includes('browser.fill'));
 });

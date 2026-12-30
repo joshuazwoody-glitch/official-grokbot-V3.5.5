@@ -178,7 +178,7 @@ test('rejects browser control by default and refuses navigation without a host a
     input: { url: 'https://docs.example.test/' }
   });
   assert.equal(denied.ok, false);
-  assert.equal(denied.error.code, 'TOOL_NOT_FOUND');
+  assert.equal(denied.error.code, 'TOOL_UNAUTHORIZED');
   assert.equal(fake.calls.length, 0);
 });
 

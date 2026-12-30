@@ -215,6 +215,12 @@ export function createGrokBotSystem(options = {}) {
       for (const id of desktopControlIds) registry.revokeAgentTool(agentId, id);
       return true;
     }
+    const browserControlIds = ['browser.navigate', 'browser.click', 'browser.fill'];
+    if (browserControlIds.includes(toolId)) {
+      await agentStore.saveAgentConfig(agentId, { ...config, allowBrowserControl: false });
+      for (const id of browserControlIds) registry.revokeAgentTool(agentId, id);
+      return true;
+    }
     const assignments = (config.toolAssignments ?? []).filter((item) => item.toolId !== toolId);
     await agentStore.saveAgentConfig(agentId, { ...config, toolAssignments: assignments });
     return registry.revokeAgentTool(agentId, toolId);
