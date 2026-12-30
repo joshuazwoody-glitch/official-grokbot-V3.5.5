@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createMcpSupervisor, McpError, validateMcpServerConfig
+} from '../src/supervisor.mjs';
+
+function createFakeFactory() {
+  const calls = [];
+  const factory = async ({ config, agentId }) => {
+    calls.push({ config, agentId });
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      listTools: async () => ({
+        tools: [
+          { name: 'read_status', description: 'Read service status', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+          { name: 'delete_record', description: 'Delete a record', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }
+        ]
+      }),
+      listResources: async () => ({ resources: [{ uri: 'demo://status', name: 'status' }] }),
+      listResourceTemplates: async () => ({ resourceTemplates: [{ uriTemplate: 'demo://records/{id}', name: 'record' }] }),
+      listPrompts: async () => ({ prompts: [{ name: 'summarize', description: 'Summarize data' }] }),
+      callTool: async ({ name, arguments: args }) => ({ content: [{ type: 'text', text: name + ':' + JSON.stringify(args) }] }),
+      readResource: async ({ uri }) => ({ contents: [{ uri, text: 'ok' }] }),
+      getPrompt: async ({ name, arguments: args }) => ({ messages: [{ role: 'user', content: { type: 'text', text: name + ':' + JSON.stringify(args) } }] })
+    };
+    return { client, connected: true };
+  };
+  return { factory, calls };
+}
+
+function config(overrides = {}) {
+  return {
+    id: 'demo-server',
+    name: 'Demo server',
+    transport: 'streamable-http',
+    remote: { url: 'https://mcp.example.test/mcp', auth: { mode: 'none' } },
+    agentAccess: {
+      'agent-a': {
+        tools: ['read_status'],
+        resources: ['demo://status'],
+        prompts: ['summarize'],
+        resourceTemplates: ['demo://records/{id}']
+      }
+    },
+    ...overrides
+  };
+}
+
+test('validates remote MCP URLs and exact hostname allowlists', () => {
+  assert.throws(() => validateMcpServerConfig(config(), { allowedRemoteHosts: [] }), /not in the administrator allowlist/);
+  assert.throws(() => validateMcpServerConfig(config({ remote: { url: 'http://mcp.example.test/mcp' } }), { allowedRemoteHosts: ['mcp.example.test'] }), /must use HTTPS/);
+  assert.throws(() => validateMcpServerConfig(config({ remote: { url: 'https://user:pass@mcp.example.test/mcp' } }), { allowedRemoteHosts: ['mcp.example.test'] }), /credentials/);
+  assert.throws(() => validateMcpServerConfig(config({ remote: { url: 'https://127.0.0.1/mcp' } }), { allowedRemoteHosts: ['127.0.0.1'] }), /IP literals/);
+  assert.doesNotThrow(() => validateMcpServerConfig(config(), { allowedRemoteHosts: ['mcp.example.test'] }));
+});
+
+test('refuses host-launched stdio servers unless explicitly trusted', () => {
+  const base = {
+    id: 'local-server', name: 'Local server', transport: 'stdio',
+    stdio: { command: '/usr/bin/node', args: ['/opt/mcp/server.mjs'] },
+    agentAccess: { 'agent-a': { tools: [], resources: [], prompts: [], resourceTemplates: [] } }
+  };
+  assert.throws(() => validateMcpServerConfig(base), /trust acknowledgement/);
+  assert.throws(() => validateMcpServerConfig({
+    ...base, stdio: { ...base.stdio, trustAcknowledged: true, executionBoundary: 'trusted-host' }
+  }), /absolute/);
+  assert.doesNotThrow(() => validateMcpServerConfig({
+    ...base, stdio: { ...base.stdio, cwd: '/opt/mcp', trustAcknowledged: true, executionBoundary: 'trusted-host' }
+  }));
+});
+
+test('registers a server and connects only an explicitly assigned agent', async () => {
+  const fake = createFakeFactory();
+  const supervisor = createMcpSupervisor({ connectorFactory: fake.factory, allowedRemoteHosts: ['mcp.example.test'] });
+  supervisor.addServer(config());
+  await assert.rejects(() => supervisor.connect('demo-server', 'agent-b'), { code: 'MCP_AGENT_UNAUTHORIZED' });
+  const health = await supervisor.connect('demo-server', 'agent-a');
+  assert.equal(health.status, 'connected');
+  assert.deepEqual(fake.calls.map((call) => call.agentId), ['agent-a']);
+});
+
+test('discovers only the tools, resources, prompts and templates assigned to an agent', async () => {
+  const fake = createFakeFactory();
+  const supervisor = createMcpSupervisor({ connectorFactory: fake.factory, allowedRemoteHosts: ['mcp.example.test'] });
+  supervisor.addServer(config({
+    agentAccess: {
+      'agent-a': { tools: ['read_status'], resources: ['demo://status'], prompts: ['summarize'], resourceTemplates: ['demo://records/{id}'] },
+      'agent-b': { tools: ['delete_record'], resources: [], prompts: [], resourceTemplates: [] }
+    }
+  }));
+  await supervisor.connect('demo-server', 'agent-a');
+  await supervisor.connect('demo-server', 'agent-b');
+  const a = supervisor.discover('demo-server', 'agent-a');
+  const b = supervisor.discover('demo-server', 'agent-b');
+  assert.deepEqual(a.tools.map((tool) => tool.name), ['read_status']);
+  assert.deepEqual(b.tools.map((tool) => tool.name), ['delete_record']);
+  assert.deepEqual(a.resources.map((resource) => resource.uri), ['demo://status']);
+  assert.deepEqual(a.prompts.map((prompt) => prompt.name), ['summarize']);
+  assert.equal(a.resourceTemplates.length, 1);
+});
+
+test('blocks tool/resource/prompt operations outside the agent allowlist', async () => {
+  const { factory } = createFakeFactory();
+  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'] });
+  supervisor.addServer(config());
+  await supervisor.connect('demo-server', 'agent-a');
+  await assert.rejects(() => supervisor.invokeTool('demo-server', 'agent-a', 'delete_record', {}), { code: 'MCP_TOOL_UNAUTHORIZED' });
+  await assert.rejects(() => supervisor.readResource('demo-server', 'agent-a', 'demo://private'), { code: 'MCP_RESOURCE_UNAUTHORIZED' });
+  await assert.rejects(() => supervisor.getPrompt('demo-server', 'agent-a', 'admin'), { code: 'MCP_PROMPT_UNAUTHORIZED' });
+});
+
+test('calls MCP tools and returns structured call metadata without logging arguments', async () => {
+  const audit = [];
+  const { factory } = createFakeFactory();
+  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'], onAudit: async (event) => audit.push(event) });
+  supervisor.addServer(config());
+  await supervisor.connect('demo-server', 'agent-a');
+  const result = await supervisor.invokeTool('demo-server', 'agent-a', 'read_status', { secret: 'do-not-log' });
+  assert.equal(result.ok, true);
+  assert.match(result.result.content[0].text, /read_status/);
+  assert.equal(audit.at(-1).kind, 'mcp-tool-call');
+  assert.equal(JSON.stringify(audit).includes('do-not-log'), false);
+});
+
+test('reads resources and resolves prompts only when explicitly assigned', async () => {
+  const { factory } = createFakeFactory();
+  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'] });
+  supervisor.addServer(config());
+  await supervisor.connect('demo-server', 'agent-a');
+  assert.equal((await supervisor.readResource('demo-server', 'agent-a', 'demo://status')).contents[0].text, 'ok');
+  assert.equal((await supervisor.getPrompt('demo-server', 'agent-a', 'summarize', { subject: 'today' })).messages.length, 1);
+});
+
+test('bounds discovered and returned data; disconnects server sessions on removal', async () => {
+  let closeCount = 0;
+  const { factory } = createFakeFactory();
+  const wrappedFactory = async (args) => {
+    const connector = await factory(args);
+    const original = connector.client.close;
+    connector.client.close = async () => { closeCount++; await original(); };
+    connector.client.listTools = async () => ({ tools: [{ name: 'huge', description: 'x'.repeat(10_000), inputSchema: { type: 'object' } }] });
+    return connector;
+  };
+  const supervisor = createMcpSupervisor({ connectorFactory: wrappedFactory, allowedRemoteHosts: ['mcp.example.test'] });
+  supervisor.addServer(config({ maxOutputBytes: 2048 }));
+  await assert.rejects(() => supervisor.connect('demo-server', 'agent-a'), { code: 'MCP_CONNECT_FAILED' });
+  await supervisor.removeServer('demo-server');
+  assert.equal(closeCount, 1);
+});
+
+test('supports reconnect, health, enable/disable, and removal', async () => {
+  const { factory } = createFakeFactory();
+  const supervisor = createMcpSupervisor({ connectorFactory: factory, allowedRemoteHosts: ['mcp.example.test'] });
+  supervisor.addServer(config());
+  await supervisor.connect('demo-server', 'agent-a');
+  assert.equal(supervisor.health('demo-server', 'agent-a').status, 'connected');
+  await supervisor.reconnect('demo-server', 'agent-a');
+  assert.equal(supervisor.health('demo-server', 'agent-a').status, 'connected');
+  supervisor.setEnabled('demo-server', false);
+  assert.equal(supervisor.health('demo-server', 'agent-a').status, 'disconnected');
+  assert.equal(supervisor.removeServer('demo-server'), true);
+  assert.equal(supervisor.listServers().length, 0);
+});
+
+test('fails closed when audit persistence is unavailable', async () => {
+  const { factory } = createFakeFactory();
+  const supervisor = createMcpSupervisor({
+    connectorFactory: factory,
+    allowedRemoteHosts: ['mcp.example.test'],
+    onAudit: async () => { throw new Error('database is offline'); }
+  });
+  supervisor.addServer(config());
+  await assert.rejects(() => supervisor.connect('demo-server', 'agent-a'), { code: 'MCP_CONNECT_FAILED' });
+});
