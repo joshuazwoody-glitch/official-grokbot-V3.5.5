@@ -176,6 +176,21 @@ export function createDesktopRegistryAdapter(options = {}) {
           y: { type: 'integer', minimum: 0, maximum: 4095 }
         }, required: ['x', 'y'], additionalProperties: false },
         (args, context) => action(context.agentId, 'move', args, context.signal), 'normal-execution', 'desktop:control'),
+      descriptorFor('desktop.doubleClick', 'Desktop double-click',
+        'Double-click a pixel on your assigned desktop and capture a fresh screenshot to verify the result.',
+        { type: 'object', properties: {
+          x: { type: 'integer', minimum: 0, maximum: 4095 },
+          y: { type: 'integer', minimum: 0, maximum: 4095 },
+          button: { type: 'integer', enum: [1, 2, 3] }
+        }, required: ['x', 'y', 'button'], additionalProperties: false },
+        (args, context) => action(context.agentId, 'double-click', args, context.signal), 'normal-execution', 'desktop:control'),
+      descriptorFor('desktop.move', 'Desktop move pointer',
+        'Move the pointer to a pixel on your assigned desktop and capture a fresh screenshot to verify the pointer location.',
+        { type: 'object', properties: {
+          x: { type: 'integer', minimum: 0, maximum: 4095 },
+          y: { type: 'integer', minimum: 0, maximum: 4095 }
+        }, required: ['x', 'y'], additionalProperties: false },
+        (args, context) => action(context.agentId, 'move', args, context.signal), 'normal-execution', 'desktop:control'),
       descriptorFor('desktop.type', 'Desktop type text',
         'Type text into the focused desktop element and capture a fresh screenshot. Inspect it; do not blindly repeat text entry.',
         { type: 'object', properties: { text: { type: 'string', minLength: 1, maxLength: 4000 } },
