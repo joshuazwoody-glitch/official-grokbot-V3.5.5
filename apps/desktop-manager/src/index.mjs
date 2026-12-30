@@ -466,11 +466,11 @@ export async function createDesktopManager(options = {}) {
                 ![1, 2, 3].includes(body.button)) {
               throw new HttpError(400, 'Click requires integer x/y coordinates from 0-4095 and button 1, 2, or 3');
             }
-            commands.push(['xdotool', 'mousemove', String(body.x), String(body.y)]);
             if (action === 'actions/double-click') {
+              commands.push(['xdotool', 'mousemove', String(body.x), String(body.y)]);
               commands.push(['xdotool', 'click', '--repeat', '2', '--delay', '100', String(body.button)]);
             } else {
-              commands.push(['xdotool', 'click', String(body.button)]);
+              commands.push(['xdotool', 'mousemove', String(body.x), String(body.y), 'click', String(body.button)]);
             }
           } else if (action === 'actions/move') {
             if (!body || Object.keys(body).some((key) => !['x', 'y'].includes(key)) ||
