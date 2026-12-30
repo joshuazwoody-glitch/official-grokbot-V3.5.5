@@ -1,0 +1,151 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createDesktopManager, buildRunArgs } from '../src/index.mjs';
+
+const TOKEN = 'test-token-with-at-least-32-characters-long';
+
+async function withServer(t, options = {}) {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-desktop-test-'));
+  const calls = [];
+  const dockerRunner = async (args) => {
+    calls.push([...args]);
+    return { stdout: 'ok\n', stderr: '' };
+  };
+  const manager = await createDesktopManager({
+    dataDir, token: TOKEN, dockerRunner,
+    viewerPortStart: 17000, viewerPortEnd: 17020,
+    ...options
+  });
+  const server = http.createServer((req, res) => { void manager.handle(req, res); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const base = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const request = (url, init = {}) => fetch(base + url, {
+    ...init,
+    headers: {
+      ...(init.body ? { 'content-type': 'application/json' } : {}),
+      ...(init.headers ?? {})
+    }
+  });
+  return { base, calls, request };
+}
+
+test('health is public but management routes require bearer authentication', async (t) => {
+  const { request } = await withServer(t);
+  assert.equal((await request('/health')).status, 200);
+  assert.equal((await request('/desktops')).status, 401);
+});
+
+test('rejects malformed bodies, invalid agent IDs, and unknown properties', async (t) => {
+  const { request } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  assert.equal((await request('/desktops', { method: 'POST', headers: auth, body: '{' })).status, 400);
+  assert.equal((await request('/desktops', { method: 'POST', headers: auth, body: JSON.stringify({ agentId: '../host' }) })).status, 400);
+  assert.equal((await request('/desktops', { method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'agent-a', dockerArgs: ['--privileged'] }) })).status, 400);
+});
+
+test('creates isolated resources per agent and rejects duplicate agent desktop', async (t) => {
+  const { request, calls } = await withServer(t);
+  const headers = { authorization: `Bearer ${TOKEN}` };
+  const a = await request('/desktops', { method: 'POST', headers, body: JSON.stringify({ agentId: 'agent-alpha' }) });
+  assert.equal(a.status, 201);
+  const first = await a.json();
+  assert.equal(first.status, 'running');
+  assert.match(first.viewerUrl, /^http:\/\/127\.0\.0\.1:17\d+\/vnc\.html/);
+
+  const duplicate = await request('/desktops', { method: 'POST', headers, body: JSON.stringify({ agentId: 'agent-alpha' }) });
+  assert.equal(duplicate.status, 409);
+
+  const b = await request('/desktops', { method: 'POST', headers, body: JSON.stringify({ agentId: 'agent-beta' }) });
+  assert.equal(b.status, 201);
+  const second = await b.json();
+  assert.notEqual(first.id, second.id);
+  assert.notEqual(first.container, second.container);
+  assert.notEqual(first.network, second.network);
+  assert.notEqual(first.volume, second.volume);
+  assert.notEqual(first.viewerPort, second.viewerPort);
+
+  const runCalls = calls.filter((args) => args[0] === 'run');
+  assert.equal(runCalls.length, 2);
+  assert.ok(runCalls.every((args) => args.includes('--read-only')));
+  assert.ok(runCalls.every((args) => args.includes('--cap-drop') && args.includes('ALL')));
+  assert.ok(runCalls.every((args) => args.includes('--security-opt') && args.includes('no-new-privileges:true')));
+  assert.ok(runCalls.every((args) => args.includes('--user') && args.includes('10001:10001')));
+  assert.ok(runCalls.every((args) => !args.some((arg) => arg.includes('/var/run/docker.sock'))));
+  assert.ok(runCalls.every((args) => args.some((arg) => arg.startsWith('127.0.0.1:'))));
+});
+
+test('start, stop, list and delete use only manager-owned resource identifiers', async (t) => {
+  const { request, calls } = await withServer(t);
+  const headers = { authorization: `Bearer ${TOKEN}` };
+  const create = await request('/desktops', { method: 'POST', headers, body: JSON.stringify({ agentId: 'agent-gamma' }) });
+  const desktop = await create.json();
+
+  assert.equal((await request(`/desktops/${desktop.id}/stop`, { method: 'POST', headers })).status, 200);
+  assert.equal((await request(`/desktops/${desktop.id}/start`, { method: 'POST', headers })).status, 200);
+  const list = await (await request('/desktops', { headers })).json();
+  assert.equal(list.desktops.length, 1);
+  assert.equal((await request(`/desktops/${desktop.id}`, { headers })).status, 200);
+  assert.equal((await request(`/desktops/${desktop.id}`, { method: 'DELETE', headers })).status, 200);
+  assert.equal((await (await request('/desktops', { headers })).json()).desktops.length, 0);
+
+  assert.ok(calls.some((args) => args[0] === 'container' && args[1] === 'stop'));
+  assert.ok(calls.some((args) => args[0] === 'container' && args[1] === 'start'));
+  assert.ok(calls.some((args) => args[0] === 'volume' && args[1] === 'rm'));
+});
+
+test('persists manager records across manager restart', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-persist-test-'));
+  const dockerRunner = async () => ({ stdout: 'ok', stderr: '' });
+  const options = { dataDir, token: TOKEN, dockerRunner, viewerPortStart: 17100, viewerPortEnd: 17110 };
+  try {
+    const first = await createDesktopManager(options);
+    const record = await first.handle; // Keep factory reference stable; API persistence is tested below.
+    assert.equal(typeof record, 'function');
+    // Rebuild a real API manager and create through HTTP.
+    const manager = await createDesktopManager(options);
+    const server = http.createServer((req, res) => { void manager.handle(req, res); });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const response = await fetch(base + '/desktops', {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ agentId: 'persist-agent' })
+    });
+    const created = await response.json();
+    await new Promise((resolve) => server.close(resolve));
+
+    const restarted = await createDesktopManager(options);
+    assert.equal(restarted.getDesktops().length, 1);
+    assert.equal(restarted.getDesktops()[0].id, created.id);
+    assert.equal(restarted.getDesktops()[0].status, 'unknown');
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('run arguments enforce the container boundary and do not expose caller mounts', () => {
+  const args = buildRunArgs({
+    id: '00000000-0000-4000-8000-000000000001',
+    agentId: 'agent-one',
+    container: 'grokbot-one-desktop',
+    network: 'grokbot-one-net',
+    volume: 'grokbot-one-home',
+    viewerPort: 17001,
+    image: 'grokbot-desktop:dev'
+  });
+  assert.ok(args.includes('--read-only'));
+  assert.ok(args.includes('--cap-drop'));
+  assert.ok(args.includes('ALL'));
+  assert.ok(args.includes('--memory'));
+  assert.ok(args.includes('--pids-limit'));
+  assert.ok(!args.some((arg) => arg.includes('/home/') || arg.includes('docker.sock')));
+  assert.ok(args.includes('grokbot-desktop:dev'));
+});
