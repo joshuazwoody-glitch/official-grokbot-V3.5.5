@@ -29,15 +29,19 @@ try {
       <input id="name" />
       <button type="button" id="continue" onclick="document.querySelector('#result').textContent='clicked'">Continue</button>
       <p id="result">not clicked</p>
+      <div id="scroll-area" style="height: 5000px">Scrollable test area</div>
     </body></html>
   `);
   await page.getByLabel('Name').fill('GrokBot');
   assert.equal(await page.locator('#name').inputValue(), 'GrokBot');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   assert.equal(await page.locator('#result').innerText(), 'clicked');
+  await page.mouse.wheel(0, 600);
+  await page.waitForFunction(() => window.scrollY > 0, { timeout: 5000 });
+  assert.ok(await page.evaluate(() => window.scrollY > 0), 'mouse wheel should change page scroll position');
   const shot = await page.screenshot({ type: 'png' });
   assert.equal(shot.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-  console.log('Playwright CDP smoke passed: connected, filled, clicked, verified DOM state, and captured a PNG.');
+  console.log('Playwright CDP smoke passed: connected, filled, clicked, verified DOM state, scrolled the page, and captured a PNG.');
 } finally {
   await browser.close();
 }
