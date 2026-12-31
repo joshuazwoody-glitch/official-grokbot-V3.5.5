@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createFileAgentStore } from '../src/agent-store.mjs';
+import { createSqliteAgentStore } from '../src/sqlite-agent-store.mjs';
+import { createSqliteDatabase } from '../src/sqlite-database.mjs';
+
+const factories = [
+  ['file', createFileAgentStore],
+  ['sqlite', createSqliteAgentStore]
+];
+
+for (const [name, factory] of factories) {
+  test(name + ' store preserves the asynchronous agent-store contract', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-store-contract-'));
+    const store = factory({ dataDir: dir });
+    t.after(async () => { await store.close?.(); await fs.rm(dir, { recursive: true, force: true }); });
+
+    const config = { name: 'Bob', model: 'local-model', toolAssignments: [{ toolId: 'notes.read', scopes: ['notes:read'] }] };
+    assert.deepEqual(await store.saveAgentConfig('agent-a', config), config);
+    assert.deepEqual(await store.getAgentConfig('agent-a'), config);
+    assert.deepEqual(await store.listAgents(), [{ agentId: 'agent-a', config }]);
+
+    const mcp = { id: 'records-server', name: 'Records', transport: 'stdio', auth: { mode: 'secret-ref', secretRef: 'vault:records' } };
+    assert.deepEqual(await store.saveMcpServerConfig(mcp), mcp);
+    assert.deepEqual(await store.getMcpServerConfig('records-server'), mcp);
+    assert.deepEqual(await store.listMcpServerConfigs(), [mcp]);
+
+    assert.equal(await store.appendHistory('agent-a', [{ role: 'user', content: 'hello' }]), 1);
+    assert.deepEqual(await store.loadHistory('agent-a'), [{ role: 'user', content: 'hello' }]);
+
+    const task = await store.createTask({
+      agentId: 'agent-a', taskId: 'task-1', input: 'do work',
+      parentTask: { agentId: 'parent', taskId: 'parent-task' },
+      dependencies: [{ agentId: 'dep', taskId: 'dep-task' }],
+      assignedRole: 'developer', attempt: 1, maxAttempts: 2
+    });
+    assert.equal(task.taskId, 'task-1');
+    await assert.rejects(() => store.createTask({ agentId: 'agent-a', taskId: 'task-1' }), { code: 'TASK_EXISTS' });
+    const updated = await store.updateTask('agent-a', 'task-1', {
+      status: 'completed', output: 'done', toolCalls: 2, event: { type: 'done', token: 'must-not-persist' }
+    });
+    assert.equal(updated.status, 'completed');
+    assert.equal(updated.events[0].token, '[REDACTED]');
+    assert.equal((await store.getTask('agent-a', 'task-1')).output, 'done');
+    assert.equal((await store.listTasks('agent-a')).length, 1);
+    assert.equal((await store.listAllTasks()).length, 1);
+
+    assert.equal(await store.deleteMcpServerConfig('records-server'), true);
+    assert.equal(await store.deleteMcpServerConfig('records-server'), false);
+    assert.equal(await store.getMcpServerConfig('records-server'), null);
+    await assert.rejects(() => store.saveAgentConfig('agent-a', { provider: { apiKey: 'raw-secret' } }), { code: 'SECRET_IN_CONFIG' });
+  });
+}
+
+test('SQLite store initializes an empty database and survives close/reopen', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-empty-'));
+  let store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close?.(); await fs.rm(dir, { recursive: true, force: true }); });
+  const report = await store.initialize();
+  assert.deepEqual(report, { databasePath: path.join(dir, 'agent-store.sqlite'), imported: 0, skipped: 0, conflicts: 0 });
+  assert.deepEqual(await store.listAgents(), []);
+  assert.deepEqual(await store.listMcpServerConfigs(), []);
+  assert.deepEqual(await store.listAllTasks(), []);
+  await store.saveAgentConfig('agent-a', { name: 'A' });
+  await store.close();
+  store = createSqliteAgentStore({ dataDir: dir });
+  await store.initialize();
+  assert.deepEqual(await store.getAgentConfig('agent-a'), { name: 'A' });
+});
+
+test('imports all legacy JSON record types without modifying source files', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-import-'));
+  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  const legacy = createFileAgentStore({ dataDir: dir });
+  await legacy.saveAgentConfig('agent-a', { name: 'Legacy Agent' });
+  await legacy.appendHistory('agent-a', [{ role: 'user', content: 'legacy conversation' }]);
+  await legacy.saveMcpServerConfig({ id: 'records-server', name: 'Legacy MCP', transport: 'stdio' });
+  await legacy.createTask({
+    agentId: 'agent-a', taskId: 'legacy-task', input: 'legacy task',
+    parentTask: { agentId: 'parent', taskId: 'parent-task' },
+    dependencies: [{ agentId: 'dep', taskId: 'dep-task' }]
+  });
+  await legacy.updateTask('agent-a', 'legacy-task', { status: 'completed', output: 'legacy result', event: { type: 'legacy.event' } });
+  const files = [
+    'agents/agent-a.config.json', 'agents/agent-a.history.json',
+    'mcp-servers/records-server.json', 'tasks/agent-a/legacy-task.json'
+  ];
+  const before = new Map();
+  for (const file of files) before.set(file, await fs.readFile(path.join(dir, file)));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(() => store.close());
+  const report = await store.initialize();
+  assert.deepEqual(report, { databasePath: path.join(dir, 'agent-store.sqlite'), imported: 4, skipped: 0, conflicts: 0 });
+  assert.equal((await store.getAgentConfig('agent-a')).name, 'Legacy Agent');
+  assert.equal((await store.loadHistory('agent-a'))[0].content, 'legacy conversation');
+  assert.equal((await store.getMcpServerConfig('records-server')).name, 'Legacy MCP');
+  const task = await store.getTask('agent-a', 'legacy-task');
+  assert.equal(task.output, 'legacy result');
+  assert.deepEqual(task.parentTask, { agentId: 'parent', taskId: 'parent-task' });
+  assert.deepEqual(task.dependencies, [{ agentId: 'dep', taskId: 'dep-task' }]);
+  for (const file of files) assert.deepEqual(await fs.readFile(path.join(dir, file)), before.get(file));
+});
+
+test('resumes a partially completed legacy import after an interrupted run', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-resume-'));
+  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  await fs.mkdir(path.join(dir, 'agents'), { recursive: true });
+  await fs.mkdir(path.join(dir, 'tasks', 'agent-a'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'agents', 'agent-a.config.json'), JSON.stringify({
+    agentId: 'agent-a', config: { name: 'A' }, updatedAt: '2026-01-01T00:00:00.000Z'
+  }));
+  await fs.writeFile(path.join(dir, 'agents', 'agent-a.history.json'), JSON.stringify({
+    items: [{ role: 'user', content: 'first' }], updatedAt: '2026-01-01T00:00:00.000Z'
+  }));
+  const taskPath = path.join(dir, 'tasks', 'agent-a', 'task-a.json');
+  await fs.writeFile(taskPath, '{broken');
+  const store = createSqliteAgentStore({ dataDir: dir });
+  await assert.rejects(() => store.initialize(), { code: 'LEGACY_INVALID_JSON' });
+  await fs.writeFile(taskPath, JSON.stringify({
+    agentId: 'agent-a', taskId: 'task-a', input: 'resumed', status: 'completed',
+    startedAt: '2026-01-01T00:00:00.000Z', heartbeatAt: '2026-01-01T00:00:00.000Z',
+    toolCalls: 0, parentTask: null, dependencies: [], attempt: 1, maxAttempts: 1, events: []
+  }));
+  const resumed = await store.initialize();
+  assert.deepEqual(resumed, { databasePath: path.join(dir, 'agent-store.sqlite'), imported: 1, skipped: 2, conflicts: 0 });
+  assert.equal((await store.getAgentConfig('agent-a')).name, 'A');
+  assert.equal((await store.getTask('agent-a', 'task-a')).input, 'resumed');
+  await store.close();
+});
+
+test('repeated initialization and restart do not duplicate legacy imports', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-repeat-'));
+  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  const legacy = createFileAgentStore({ dataDir: dir });
+  await legacy.saveAgentConfig('agent-a', { name: 'A' });
+  let store = createSqliteAgentStore({ dataDir: dir });
+  const first = await store.initialize();
+  assert.equal(first.imported, 1);
+  assert.deepEqual(await store.initialize(), first);
+  await store.close();
+  store = createSqliteAgentStore({ dataDir: dir });
+  t.after(() => store.close());
+  const restarted = await store.initialize();
+  assert.equal(restarted.imported, 0);
+  assert.equal(restarted.skipped, 1);
+  assert.deepEqual(await store.listAgents(), [{ agentId: 'agent-a', config: { name: 'A' } }]);
+});
+
+test('changed legacy source is preserved as a conflict and never overwrites SQLite data', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-conflict-'));
+  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  const legacy = createFileAgentStore({ dataDir: dir });
+  await legacy.saveAgentConfig('agent-a', { name: 'Original' });
+  let store = createSqliteAgentStore({ dataDir: dir });
+  await store.initialize();
+  await store.close();
+  await legacy.saveAgentConfig('agent-a', { name: 'Changed legacy file' });
+  store = createSqliteAgentStore({ dataDir: dir });
+  await assert.rejects(() => store.initialize(), { code: 'LEGACY_IMPORT_CONFLICT' });
+  const db = await createSqliteDatabase({ filename: path.join(dir, 'agent-store.sqlite') });
+  t.after(() => db.close());
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM legacy_import_conflicts').get().count, 1);
+  assert.deepEqual(await store.getAgentConfig('agent-a').catch((error) => error), null);
+  const row = db.prepare('SELECT raw_json FROM legacy_import_conflicts').get();
+  assert.match(row.raw_json, /Changed legacy file/);
+});
+
+test('concurrent writes through independent SQLite store connections do not lose updates', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-concurrent-'));
+  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  const first = createSqliteAgentStore({ dataDir: dir });
+  const second = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await first.close(); await second.close(); });
+  await Promise.all([first.initialize(), second.initialize()]);
+  await Promise.all(Array.from({ length: 50 }, (_, i) =>
+    (i % 2 ? first : second).appendHistory('agent-a', [{ role: 'user', content: 'message-' + i }])
+  ));
+  const history = await first.loadHistory('agent-a');
+  assert.equal(history.length, 50);
+  assert.equal(new Set(history.map((item) => item.content)).size, 50);
+
+  await first.createTask({ agentId: 'agent-a', taskId: 'shared-task', input: 'shared' });
+  await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    (i % 2 ? first : second).updateTask('agent-a', 'shared-task', { event: { type: 'parallel', index: i } })
+  ));
+  assert.equal((await second.getTask('agent-a', 'shared-task')).events.length, 30);
+});
+
+test('createTaskWithHistory commits task and first history item atomically', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-atomic-start-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'agent-a', taskId: 'existing-task', input: 'exists' });
+  await assert.rejects(() => store.createTaskWithHistory(
+    { agentId: 'agent-a', taskId: 'existing-task', input: 'duplicate' },
+    'agent-a',
+    [{ role: 'user', content: 'must rollback' }]
+  ), { code: 'TASK_EXISTS' });
+  assert.deepEqual(await store.loadHistory('agent-a'), []);
+});
