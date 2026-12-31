@@ -752,8 +752,8 @@ test('startup rejects persisted specialist tool grants that exceed the assigned 
   const report = await restored.initialize();
   assert.ok(report.failures.some((item) =>
     item.agentId === 'agent-researcher' && item.stage === 'agent-restore' &&
-    item.error.includes('not permitted')
-  ));
+    /does not permit enabling allowTerminalExecution|not permitted/.test(item.error)
+  ), JSON.stringify(report.failures));
   assert.ok(!restored.discoverTools('agent-researcher').some((tool) => tool.id === 'terminal.start'));
   await restored.close();
   await fs.rm(dataDir, { recursive: true, force: true });
