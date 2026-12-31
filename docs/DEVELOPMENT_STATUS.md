@@ -6,8 +6,8 @@ Last updated: 2026-12-31.
 
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
-- Verified implementation HEAD: `fb67686a152d3fa51be85ff721c2c219312a628d`
-- Latest full CI: [53003879662](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53003879662) — success on Linux and Windows plus exact Node.js 22.22.3 jobs on both operating systems.
+- Verified implementation HEAD: `3a12e70957ca9ef23afc10441a983f32785d0b05`
+- Latest full CI: [53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990) — success on Linux and Windows plus exact Node.js 22.22.3 jobs on both operating systems.
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
 
 ## Implemented foundations
@@ -25,10 +25,10 @@ Last updated: 2026-12-31.
 
 ## Latest CI verification
 
-Run [53003879662](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53003879662) completed successfully on commit `fb67686a152d3fa51be85ff721c2c219312a628d`.
+Run [53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990) completed successfully on implementation commit `3a12e70957ca9ef23afc10441a983f32785d0b05`.
 
-- Linux: all six software test groups passed, including SQLite agent-store parity/migration/concurrency tests; Docker desktop image built; live X11/noVNC smoke passed.
-- Windows: PowerShell/launcher checks, dependency installation and all six software test groups passed, including SQLite agent-store tests.
+- Linux: all six software test groups passed, including SQLite migration, legacy import, recovery, parity, and cross-process concurrency tests; Docker desktop image built; live X11/noVNC smoke passed.
+- Windows: PowerShell/launcher checks, dependency installation and all six software test groups passed, including SQLite agent-store tests and cross-process concurrency.
 - Node.js 22.22.3: exact-minimum agent-runtime unit and system tests passed on Ubuntu and Windows.
 
 This is automated GitHub-hosted CI evidence. It is not proof of interactive operation on the user's Windows 11 computer.
@@ -39,16 +39,20 @@ This is automated GitHub-hosted CI evidence. It is not proof of interactive oper
 - Implemented a dependency-free `node:sqlite` adapter with secure local file creation, foreign-key enforcement, WAL/FULL-sync settings, bounded busy timeout, synchronous transactions, ordered checksum-verified migrations, and rollback behavior.
 - Full Stage 1 CI passed in runs `53001521679` and `53002843480`, including exact Node.js 22.22.3 verification on Linux and Windows.
 
-### Stage 2 SQLite agent store — first slice implemented
-- Added `createSqliteAgentStore()` behind the existing asynchronous store methods and made it the default system backend. `createFileAgentStore()` remains available with `agentStoreBackend: 'file'`.
-- Imports agent config, conversation history, MCP config, and task JSON records one file per transaction; stores SHA-256 manifests; preserves source JSON; fails closed on changed-source or primary-key conflicts.
-- Task updates/events and history appends are transactional. Runtime startup uses an atomic task-plus-first-history write when supported by the store.
-- File/SQLite contract parity, empty DB, restart, partial import retry, duplicate import, conflict preservation, independent-connection concurrency, and atomic rollback tests pass in full CI run `53003879662`.
-- Remaining acceptance: add a child-process concurrency test and review operational recovery. The current concurrency test uses independent SQLite connections in one process; it is not a cross-process test.
+### Stage 2 SQLite agent store — accepted
+- SQLite-backed agent store is the default system backend behind the existing asynchronous interface; file-backed store remains an explicit fallback.
+- Legacy agent config, conversation history, MCP config, and task records are imported independently with SHA-256 manifests. Original JSON sources are not rewritten or deleted. Changed sources, pre-existing keys, and previously imported rows that go missing are recorded as conflicts and fail initialization closed.
+- Task updates/events, history appends, and initial task-plus-history creation are transactional. Migration callbacks reject async functions before invocation and reject unexpected thenables with rollback.
+- Recovery tests cover interrupted partial import, restart, duplicate import, source conflicts, repaired-source system initialization retry, and symlinked legacy directory rejection.
+- Concurrency tests cover independent SQLite connections and three separate processes writing 60 history records without loss.
+- Full Linux and Windows CI plus exact Node.js 22.22.3 unit/system jobs passed in [run 53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990). Linux Docker image and live noVNC smoke passed.
+- Operational backup/restore, power-loss fault injection, and actual Windows 11 host acceptance remain outstanding; do not claim those are tested.
 
-## Next implementation step
-- Complete cross-process concurrency verification and review the store's recovery/error paths before considering Stage 2 complete.
-- Keep DAG scheduling, worker messaging, durable memory, and artifact exchange deferred until the storage foundation is accepted.
+## Stage 3 — reliable multi-agent orchestration (next)
+- Harden atomic concurrency reservations and durable task leases so simultaneous coordinator calls cannot exceed coordinator/global/parent budgets.
+- Add restart-safe task lifecycle reconciliation, heartbeats, cancellation/timeouts, and conservative retry semantics.
+- Add structured agent-to-agent messages and shared task context with persistent ownership/authorization.
+- Introduce DAG scheduling only after the above behavior is persisted and covered by concurrency/recovery tests.
 
 ### Agent collaboration
 - General DAG scheduling and durable leases.

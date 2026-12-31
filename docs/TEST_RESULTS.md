@@ -10,24 +10,42 @@ Last updated: 2026-12-31.
 - Full verification: [53001521679](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001521679) — **SUCCESS** on Linux and Windows. Linux software suites, Docker image build, and X11/noVNC smoke passed; Windows software suites and PowerShell/launcher checks passed.
 - Review follow-up commit: `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164` rejects native async transaction callbacks before invocation and adds a regression test. It adds exact Node.js 22.22.3 checks on Ubuntu and Windows. Full workflow [53002843480](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53002843480) — **SUCCESS**: Linux and Windows full jobs passed, as did exact Node.js 22.22.3 agent-runtime unit and system tests on both operating systems. Linux Docker image build and live X11/noVNC smoke also passed.
 
-## Stage 2 SQLite agent store — first implementation slice
+## Stage 2 SQLite agent store — accepted
 
-Commit: `fb67686a152d3fa51be85ff721c2c219312a628d`.
+Implementation commit: `3a12e70957ca9ef23afc10441a983f32785d0b05`.
 
-[GitHub Actions run 53003879662](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53003879662) — **SUCCESS** on Linux and Windows, plus exact Node.js 22.22.3 jobs on both operating systems.
+[GitHub Actions run 53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990) — **SUCCESS**.
 
-- File-store / SQLite-store contract parity: PASS.
+- File/SQLite asynchronous store contract parity: PASS.
 - Empty database, close/reopen, and persisted config: PASS.
-- Legacy agent config, conversation history, MCP manifest, and task import: PASS; source JSON bytes unchanged.
-- Partial import recovery after a later invalid source is corrected: PASS; prior committed files are skipped by checksum on retry.
-- Repeated initialization and restart import idempotence: PASS.
-- Changed legacy source conflict: PASS; raw source preserved in conflict table and existing SQLite row unchanged; store initialization fails closed.
-- Concurrent history appends and task-event updates through independent SQLite connections: PASS.
-- Atomic task creation plus initial history append rollback: PASS.
-- Linux Docker image build and X11/noVNC smoke: PASS.
-- Windows PowerShell/launcher checks and all software suites: PASS.
+- All four legacy JSON record types imported with identifiers and relationships preserved: PASS; original JSON bytes unchanged.
+- Interrupted partial import and retry: PASS.
+- Duplicate initialization and restart import idempotence: PASS.
+- Changed legacy source conflict: PASS; raw source preserved and no database row overwritten.
+- Previously imported row missing while manifest remains: PASS; importer records `imported-row-missing` conflict and fails closed rather than silently skipping.
+- Symlinked legacy import directory: PASS; import rejected and external source file remains unchanged.
+- Async migration callback: PASS; rejected before callback body executes.
+- Unexpected thenable migration: PASS; migration transaction rolled back.
+- System initialization retry after malformed legacy JSON is repaired: PASS.
+- Concurrent history/task updates through independent connections: PASS.
+- Three independent Node processes writing 20 history entries each to one SQLite database: PASS; all 60 entries retained on Linux and Windows.
+- Windows full software suites and PowerShell checks: PASS.
+- Exact Node.js 22.22.3 agent-runtime unit and system tests on Ubuntu and Windows: PASS.
+- Linux Docker image build and live X11/noVNC smoke: PASS.
 
-A dedicated child-process concurrency test has not yet been added. The concurrency evidence above is across independent database connections in one process; do not describe it as a cross-process test.
+A Windows-only orchestration test initially exceeded its 500ms polling window. The test was changed to a bounded five-second wait; the corrected Windows full suite passed in this run. This was a test timing correction, not a relaxed production timeout.
+
+## Latest complete workflow
+
+[GitHub Actions run 53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990)
+
+- Implementation commit: `3a12e70957ca9ef23afc10441a983f32785d0b05`
+- Branch: `phase-0-docs-desktop-poc`
+- Overall conclusion: **success**
+- Linux `desktop-manager-tests`: **success**
+- Windows `windows-runtime-tests`: **success**
+- Minimum Node.js 22.22.3 on Ubuntu: **success**
+- Minimum Node.js 22.22.3 on Windows: **success**
 
 ## Latest complete workflow
 

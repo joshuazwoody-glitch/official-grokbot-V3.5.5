@@ -7,7 +7,7 @@
 | 2 — Tool registry | Descriptor schema, discovery, assignments, validation, executor, audit and artifacts | Implemented foundation; automated tests pass | Durable database-backed catalog and multi-process coordination |
 | 3 — MCP/connectors | SDK, stdio and Streamable HTTP, discovery, credentials and health | Supervisor and registry bridge implemented; automated supervisor tests pass | Verify live transport lifecycle and add secure credential/OAuth storage and connector adapters |
 | 4 — Desktop tools | Screenshot, click, type, key, Playwright, per-agent filesystem and isolated terminal | Implemented; covered by Linux CI container smoke and software suites | Expand filesystem adversarial tests, disk quotas and network egress enforcement |
-| 5 — Agent runtime | Role profiles, bounded delegation, task lifecycle, dependencies, cancellation and recovery | Role-aware one-level delegation and parent/child task records implemented and CI-tested | General DAG scheduler, worker messaging, artifact exchange and durable leases |
+| 5 — Agent runtime | Role profiles, bounded delegation, task lifecycle, dependencies, cancellation and recovery | Stage 2 persistence accepted; Stage 3 orchestration reliability is next | Atomic concurrency reservations, durable leases/recovery, structured worker messaging, shared context and DAG scheduling |
 | 6 — Provider routing | Ten provider IDs, OpenAI-compatible and Anthropic protocols, model metadata, selection, health, streaming, usage and fallback | Automated provider/router and host tests pass in the latest full CI | Validate real credentials/model availability separately; add further providers only with tested adapters |
 | 7 — Dashboard | Same-origin UI for agents, viewer, chat, workspaces, tasks, providers, tools, MCP, approvals and diagnostics | Connected UI and authenticated host routes are in the CI-tested branch | Browser end-to-end testing and live Windows viewer/takeover validation |
 | 8 — Memory and marketplace | Provenance-aware memory, artifacts, skills and extension review | Not implemented as a complete subsystem | Build after durable persistence and authorization foundations |
@@ -18,9 +18,9 @@
 
 Branch: `phase-0-docs-desktop-poc`
 
-Latest verified commit: `621905c7e7e8c9205bf24ae486572a72c84a4904`
+Latest verified implementation commit: `3a12e70957ca9ef23afc10441a983f32785d0b05`
 
-Latest full CI: [52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185) — successful. Both `desktop-manager-tests` (Linux) and `windows-runtime-tests` completed successfully. Linux ran all six software test groups, built the Docker desktop image and passed the live X11/noVNC container smoke. Windows passed PowerShell/launcher validation, dependency installation and all six software test groups.
+Latest full CI: [53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990) — **SUCCESS** on Linux and Windows, plus exact Node.js 22.22.3 jobs on both platforms. Linux passed all software suites, Docker image build and live X11/noVNC smoke. Windows passed PowerShell/launcher validation and all software suites.
 
 This CI does not prove interactive operation on the user's Windows 11 computer, live cloud-provider credentials, two-desktop isolation on that host, or browser E2E.
 
@@ -38,11 +38,13 @@ The dashboard is served by the same-origin runtime host and calls authenticated 
 
 Implemented and verified the dependency-free Node built-in `node:sqlite` adapter. Commit `f0ddf642c2cfa38dc7b942b18f35fa48e94c86d9` passed full Linux and Windows CI in [run 53001521679](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001521679), including all software suites, Linux Docker image build, and live X11/noVNC smoke. The follow-up review fix for pre-invocation async callback rejection and exact Node.js 22.22.3 verification is in commit `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164`; full Linux and Windows CI, including both exact-minimum Node.js jobs, passed in [run 53002843480](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53002843480). The SQLite-backed agent store is now implemented as the default system backend; the original JSON store remains available as an explicit fallback.
 
-## Stage 2 — SQLite agent store (current milestone)
+## Stage 2 — SQLite agent store (accepted)
 
-The first persistence slice is implemented and passed [full CI run 53003879662](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53003879662) on commit `fb67686a152d3fa51be85ff721c2c219312a628d`. The SQLite store preserves the asynchronous contract, imports the four legacy JSON record types without modifying their source files, records SHA-256 import manifests, fails closed on conflicts, and uses transactions for task updates, history appends, and initial task-plus-history creation. Contract parity, empty/reopen, partial-import recovery, repeat-import, conflict preservation, and multi-connection concurrent-write tests pass on Linux and Windows, including Node.js 22.22.3.
+Implementation commit `3a12e70957ca9ef23afc10441a983f32785d0b05` passed [full CI run 53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990). The SQLite store is the default system backend behind the existing asynchronous contract; the JSON file store remains an explicit fallback. All four legacy JSON record types import one file per transaction, with SHA-256 manifests and untouched source files. Conflicts are preserved and fail startup closed. Task updates/events, history appends, and initial task-plus-history creation are transactional.
 
-Remaining before declaring the storage milestone fully accepted: add an explicit cross-process write test, then review migration diagnostics and operational recovery. Keep DAG scheduling, worker messaging, durable memory, and artifact exchange out of scope until that acceptance is complete.
+Acceptance evidence includes file/SQLite contract parity, empty/reopen, partial-import retry, duplicate import, changed-source conflict preservation, detection of a missing row behind an existing import manifest, symlinked legacy-directory rejection, async migration callback rejection before invocation, migration rollback/thenable rejection, retrying system initialization after repaired legacy JSON, independent-connection concurrency, and three separate writer processes preserving all 60 history entries. Linux and Windows full suites passed; exact Node.js 22.22.3 unit/system checks passed on both; Linux Docker build and live X11/noVNC smoke passed.
+
+Stage 2 is accepted for the current local single-machine SQLite deployment. Backup/restore tooling, power-loss fault injection, and target Windows 11 host acceptance remain separate operational work. Do not interpret this as proof of a distributed multi-host database.
 
 ## Autonomous development rules
 
