@@ -11,6 +11,7 @@ function createFakePlaywright() {
   let currentUrl = 'about:blank';
   let fieldValue = '';
   let routeHandler;
+  let closed = false;
   const body = '<h1>Hello world</h1><button>Continue</button>';
   const locator = {
     count: async () => 1,
@@ -22,7 +23,9 @@ function createFakePlaywright() {
     evaluateAll: async () => [{ tag: 'button', role: 'button', label: 'Continue', disabled: false }]
   };
   const page = {
-    isClosed: () => false,
+    isClosed: () => closed,
+    close: async () => { closed = true; calls.push('close'); },
+    bringToFront: async () => { calls.push('bringToFront'); },
     url: () => currentUrl,
     title: async () => 'Test Page',
     goto: async (url) => { currentUrl = url; calls.push('goto:' + url); },
@@ -38,9 +41,9 @@ function createFakePlaywright() {
     setDefaultTimeout: () => {}
   };
   const context = {
-    pages: () => [page],
+    pages: () => closed ? [] : [page],
     route: async (_pattern, handler) => { routeHandler = handler; },
-    newPage: async () => page
+    newPage: async () => { closed = false; calls.push('newPage'); return page; }
   };
   const browser = {
     contexts: () => [context],
@@ -115,7 +118,8 @@ test('registers Playwright tools and applies distinct read/control grants per ag
   await adapter.assignAgent('agent-a', { allowBrowserControl: true });
   await adapter.assignAgent('agent-b', { allowBrowserControl: false });
   assert.deepEqual(registry.discover('agent-a').map((tool) => tool.id).sort(), [
-    'browser.click', 'browser.fill', 'browser.inspect', 'browser.navigate', 'browser.screenshot', 'browser.scroll', 'browser.tabs'
+    'browser.click', 'browser.fill', 'browser.inspect', 'browser.navigate', 'browser.screenshot', 'browser.scroll',
+    'browser.tab.close', 'browser.tab.new', 'browser.tab.select', 'browser.tabs'
   ]);
   assert.deepEqual(registry.discover('agent-b').map((tool) => tool.id).sort(), [
     'browser.inspect', 'browser.screenshot', 'browser.tabs'
@@ -210,4 +214,45 @@ test('browser scroll is granted only with browser control and returns DOM/screen
   assert.equal(result.ok, true);
   assert.equal(result.data.actionVerifiedBy, 'post-scroll DOM and screenshot');
   assert.match(fake.calls.find((call) => call.startsWith('wheel:')), /^wheel:0:600$/);
+});
+
+
+test('browser tab select, create and close are scoped, verified and approval-gated where destructive', async () => {
+  const { registry, adapter, approvals, fake } = setup();
+  await adapter.assignAgent('agent-a', { allowBrowserControl: true });
+  await adapter.assignAgent('agent-b', { allowBrowserControl: false });
+
+  const selected = await registry.invoke({
+    toolId: 'browser.tab.select', version: '1.0.0', agentId: 'agent-a', input: { index: 0 }
+  });
+  assert.equal(selected.ok, true);
+  assert.equal(selected.data.selectedTab, 0);
+  assert.equal(selected.data.actionVerifiedBy, 'selected tab URL, DOM and screenshot');
+  assert.ok(fake.calls.includes('bringToFront'));
+
+  const created = await registry.invoke({
+    toolId: 'browser.tab.new', version: '1.0.0', agentId: 'agent-a', input: {}
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.data.actionVerifiedBy, 'new tab created and screenshot captured');
+  assert.ok(fake.calls.includes('newPage'));
+
+  const closed = await registry.invoke({
+    toolId: 'browser.tab.close', version: '1.0.0', agentId: 'agent-a', input: { index: 0 }
+  });
+  assert.equal(closed.ok, true);
+  assert.equal(closed.data.actionVerifiedBy, 'closed tab absent; browser has no remaining tabs');
+  assert.ok(approvals.some((entry) => entry.toolId === 'browser.tab.close'));
+
+  for (const toolId of ['browser.tab.select', 'browser.tab.new', 'browser.tab.close']) {
+    assert.ok(!registry.discover('agent-b').some((tool) => tool.id === toolId));
+  }
+});
+
+test('browser tab operations reject out-of-range indexes without changing the browser', async () => {
+  const { adapter, fake } = setup();
+  await adapter.assignAgent('agent-a', { allowBrowserControl: true });
+  await assert.rejects(() => adapter.selectTab('agent-a', 2), /outside the open tab list/);
+  await assert.rejects(() => adapter.closeTab('agent-a', -1), /index must be an integer/);
+  assert.ok(!fake.calls.includes('close'));
 });
