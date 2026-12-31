@@ -13,6 +13,16 @@ async function withServer(t, options = {}) {
   const calls = [];
   const binaryCalls = [];
   const jsonCalls = [];
+  const terminalCalls = [];
+  const dockerTerminalRunner = async (container, payload) => {
+    terminalCalls.push({ container, payload });
+    if (payload.operation === 'start') return { ok: true, commandId: payload.commandId, status: 'queued' };
+    if (payload.operation === 'poll') return {
+      ok: true, commandId: payload.commandId, status: 'completed', exitCode: 0,
+      stdout: 'terminal-output', stderr: '', durationMs: 12
+    };
+    return { ok: true, commandId: payload.commandId, status: 'cancellation_requested' };
+  };
   const dockerJsonRunner = async (container, payload) => {
     jsonCalls.push({ container, payload });
     if (payload.operation === 'list') return { ok: true, entries: [] };
@@ -27,7 +37,7 @@ async function withServer(t, options = {}) {
     return { stdout: 'ok\n', stderr: '' };
   };
   const manager = await createDesktopManager({
-    dataDir, token: TOKEN, dockerRunner, dockerBinaryRunner, dockerJsonRunner,
+    dataDir, token: TOKEN, dockerRunner, dockerBinaryRunner, dockerJsonRunner, dockerTerminalRunner,
     viewerPortStart: 17000, viewerPortEnd: 17020,
     ...options
   });
@@ -46,7 +56,7 @@ async function withServer(t, options = {}) {
       ...(init.headers ?? {})
     }
   });
-  return { base, calls, binaryCalls, jsonCalls, request };
+  return { base, calls, binaryCalls, jsonCalls, terminalCalls, request };
 }
 
 test('health is public but management routes require bearer authentication', async (t) => {
@@ -471,4 +481,80 @@ test('double-click and pointer movement validate coordinates and execute fixed x
   assert.equal(invalid.status, 400);
   assert.ok(calls.some((args) => args.includes('--repeat') && args.includes('2') && args.includes('--delay') && args.includes('100')));
   assert.ok(calls.some((args) => args.includes('mousemove') && args.includes('900') && args.includes('600')));
+});
+
+
+test('terminal operations are authenticated, agent-scoped and limited to a fixed helper protocol', async (t) => {
+  const { request, terminalCalls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const created = await request('/desktops', {
+    method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'terminal-agent' })
+  });
+  const desktop = await created.json();
+  const commandId = '10000000-0000-4000-8000-000000000001';
+
+  const denied = await request(`/desktops/${desktop.id}/terminal`, {
+    method: 'POST', headers: { ...auth, 'x-grokbot-agent': 'other-agent' },
+    body: JSON.stringify({ operation: 'start', commandId, command: 'id' })
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(terminalCalls.length, 0);
+
+  const invalid = await request(`/desktops/${desktop.id}/terminal`, {
+    method: 'POST', headers: { ...auth, 'x-grokbot-agent': 'terminal-agent' },
+    body: JSON.stringify({ operation: 'start', commandId, command: 'id', dockerArgs: ['--privileged'] })
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(terminalCalls.length, 0);
+
+  const headers = { ...auth, 'x-grokbot-agent': 'terminal-agent' };
+  const started = await request(`/desktops/${desktop.id}/terminal`, {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      operation: 'start', commandId, command: 'npm test', cwd: 'src',
+      timeoutMs: 30000, maxOutputBytes: 8192
+    })
+  });
+  assert.equal(started.status, 200);
+  assert.equal((await started.json()).status, 'queued');
+
+  const polled = await request(`/desktops/${desktop.id}/terminal`, {
+    method: 'POST', headers, body: JSON.stringify({ operation: 'poll', commandId })
+  });
+  const pollResult = await polled.json();
+  assert.equal(pollResult.stdout, 'terminal-output');
+
+  const cancelled = await request(`/desktops/${desktop.id}/terminal`, {
+    method: 'POST', headers, body: JSON.stringify({ operation: 'cancel', commandId })
+  });
+  assert.equal((await cancelled.json()).status, 'cancellation_requested');
+  assert.equal(terminalCalls.length, 3);
+  assert.ok(terminalCalls.every((call) => call.container === desktop.container));
+  assert.deepEqual(terminalCalls.map((call) => call.payload.operation), ['start', 'poll', 'cancel']);
+  assert.ok(terminalCalls.every((call) => !Object.hasOwn(call.payload, 'dockerArgs')));
+});
+
+test('terminal API rejects oversized commands and invalid command IDs before invoking the runner', async (t) => {
+  const { request, terminalCalls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const created = await request('/desktops', {
+    method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'terminal-size-agent' })
+  });
+  const desktop = await created.json();
+  const headers = { ...auth, 'x-grokbot-agent': 'terminal-size-agent' };
+
+  const badId = await request(`/desktops/${desktop.id}/terminal`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ operation: 'poll', commandId: '../other' })
+  });
+  assert.equal(badId.status, 400);
+  const large = await request(`/desktops/${desktop.id}/terminal`, {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      operation: 'start', commandId: '10000000-0000-4000-8000-000000000002',
+      command: 'x'.repeat(8193)
+    })
+  });
+  assert.equal(large.status, 400);
+  assert.equal(terminalCalls.length, 0);
 });
