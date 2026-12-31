@@ -85,10 +85,10 @@ export async function createSqliteDatabase(options = {}) {
     for (let i = 1; i < ordered.length; i++) {
       if (ordered[i - 1].id === ordered[i].id) throw new SqliteDatabaseError('DUPLICATE_MIGRATION', 'Duplicate migration ID: ' + ordered[i].id);
     }
+    exec(`CREATE TABLE IF NOT EXISTS _grokbot_schema_migrations (
+      id TEXT PRIMARY KEY NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL
+    ) STRICT`);
     transaction((db) => {
-      db.exec(`CREATE TABLE IF NOT EXISTS _grokbot_schema_migrations (
-        id TEXT PRIMARY KEY NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL
-      ) STRICT`);
       const find = db.prepare('SELECT checksum FROM _grokbot_schema_migrations WHERE id = ?');
       const insert = db.prepare('INSERT INTO _grokbot_schema_migrations (id, checksum, applied_at) VALUES (?, ?, ?)');
       for (const migration of ordered) {

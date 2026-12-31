@@ -2,7 +2,14 @@
 
 Last updated: 2026-12-31.
 
-## Stage 1 SQLite infrastructure\n\nThe adapter and focused migration tests have been committed. CI execution is pending; no Stage 1 tests are marked passed until Linux and Windows jobs complete successfully.\n\n## Latest complete workflow
+## Stage 1 SQLite infrastructure
+
+- Initial source commit: `a794fdc93e9affb37c3ce26dada517f3867f70e2`.
+- Initial CI: [53001346830](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001346830) — Linux and Windows both failed in the new migration rollback test. The issue was that the test expected the migration metadata table to survive a transaction that intentionally rolled back its creation.
+- Fix: initialize the migration metadata table before beginning the transaction that applies schema migrations. The schema migration and its applied-checksum record remain atomic.
+- Corrected commit CI is pending. No Stage 1 test pass is claimed yet.
+
+## Latest complete workflow
 
 [GitHub Actions run 52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185)
 
