@@ -6,9 +6,8 @@ Last updated: 2026-12-31.
 
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
-- Verified implementation HEAD: `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164`
-- Stage 1 complete CI: [53001521679](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001521679) — success on Linux and Windows jobs.
-- Review-fix CI: [53002843480](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53002843480) — success on Linux and Windows full jobs and exact-minimum Node.js 22.22.3 jobs.
+- Verified implementation HEAD: `fb67686a152d3fa51be85ff721c2c219312a628d`
+- Latest full CI: [53003879662](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53003879662) — success on Linux and Windows plus exact Node.js 22.22.3 jobs on both operating systems.
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
 
 ## Implemented foundations
@@ -17,7 +16,7 @@ Last updated: 2026-12-31.
 - Docker Debian/XFCE/Xvfb/Chromium/x11vnc/noVNC image and authenticated loopback desktop manager with per-agent container, network and persistent home volume.
 - Versioned universal tool registry with schema validation, agent assignments/scopes, permission tiers, approval binding, timeouts, cancellation, input/output bounds, retry policy, audit/result hooks and reliability metrics.
 - File-backed tool execution/audit store with JSONL persistence, redaction, task-linked queries, result artifacts, integrity hashes and agent-scoped access.
-- Agent runtime, file-backed agent/task/history store, role profiles, bounded coordinator-to-specialist delegation, parent/child task records, dependency checks, concurrency budgets, cancellation, heartbeats and stale-task reconciliation.
+- Agent runtime, transactional SQLite-backed agent store (default), legacy JSON import with SHA-256 manifests/conflict preservation, explicit file-store fallback, role profiles, bounded coordinator-to-specialist delegation, parent/child task records, dependency checks, concurrency budgets, cancellation, heartbeats and stale-task reconciliation.
 - Desktop screenshot/input tools, Playwright browser tools, per-agent filesystem tools and an opt-in isolated terminal adapter routed through the central registry.
 - MCP supervisor and registry bridge with authorization proof and approval integration. Live transport and credential-vault acceptance remains separate.
 - Multi-provider router for OpenAI, Anthropic, Google/Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and Ollama. Model capabilities are explicitly configured; keys come from environment variables; Ollama is keyless by default. Protocol tests use stubs and do not prove live vendor credentials or availability.
@@ -26,23 +25,30 @@ Last updated: 2026-12-31.
 
 ## Latest CI verification
 
-Run [52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185) completed successfully on commit `621905c7e7e8c9205bf24ae486572a72c84a4904`.
+Run [53003879662](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53003879662) completed successfully on commit `fb67686a152d3fa51be85ff721c2c219312a628d`.
 
-- Linux: all six software test groups passed; Docker desktop image built; live X11/noVNC container smoke passed.
-- Windows: PowerShell/launcher checks, dependency installation and all six software test groups passed.
+- Linux: all six software test groups passed, including SQLite agent-store parity/migration/concurrency tests; Docker desktop image built; live X11/noVNC smoke passed.
+- Windows: PowerShell/launcher checks, dependency installation and all six software test groups passed, including SQLite agent-store tests.
+- Node.js 22.22.3: exact-minimum agent-runtime unit and system tests passed on Ubuntu and Windows.
 
 This is automated GitHub-hosted CI evidence. It is not proof of interactive operation on the user's Windows 11 computer.
 
 ## Remaining work
 
 ### Stage 1 database infrastructure
-- Implemented a dependency-free `node:sqlite` adapter with secure local file creation, foreign-key enforcement, WAL/FULL-sync settings, bounded busy timeout, synchronous transactions, ordered checksum-verified migrations, and rollback/repeatability tests.
-- Full Stage 1 CI passed on Linux and Windows in run `53001521679`. The follow-up async-callback guard and exact Node.js 22.22.3 matrix are committed as `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164`; full CI run `53002843480` passed.
+- Implemented a dependency-free `node:sqlite` adapter with secure local file creation, foreign-key enforcement, WAL/FULL-sync settings, bounded busy timeout, synchronous transactions, ordered checksum-verified migrations, and rollback behavior.
+- Full Stage 1 CI passed in runs `53001521679` and `53002843480`, including exact Node.js 22.22.3 verification on Linux and Windows.
 
-## Highest-priority architecture dependency
-- Replace file-backed agent/task persistence with a transactional, versioned SQLite implementation behind the existing store contract.
-- Preserve/migrate existing JSON records safely and test concurrent writes, crash consistency, backup/restore and authorization boundaries.
-- Confirm the SQLite runtime works on supported Windows Node versions without introducing fragile native build requirements.
+### Stage 2 SQLite agent store — first slice implemented
+- Added `createSqliteAgentStore()` behind the existing asynchronous store methods and made it the default system backend. `createFileAgentStore()` remains available with `agentStoreBackend: 'file'`.
+- Imports agent config, conversation history, MCP config, and task JSON records one file per transaction; stores SHA-256 manifests; preserves source JSON; fails closed on changed-source or primary-key conflicts.
+- Task updates/events and history appends are transactional. Runtime startup uses an atomic task-plus-first-history write when supported by the store.
+- File/SQLite contract parity, empty DB, restart, partial import retry, duplicate import, conflict preservation, independent-connection concurrency, and atomic rollback tests pass in full CI run `53003879662`.
+- Remaining acceptance: add a child-process concurrency test and review operational recovery. The current concurrency test uses independent SQLite connections in one process; it is not a cross-process test.
+
+## Next implementation step
+- Complete cross-process concurrency verification and review the store's recovery/error paths before considering Stage 2 complete.
+- Keep DAG scheduling, worker messaging, durable memory, and artifact exchange deferred until the storage foundation is accepted.
 
 ### Agent collaboration
 - General DAG scheduling and durable leases.

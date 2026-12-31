@@ -80,13 +80,13 @@ Use STRICT tables, JSON validity checks where supported, indexes for task orderi
 5. If a source path's bytes change after import, or its target primary key already exists without a matching import manifest, write the raw legacy JSON and conflict details to `legacy_import_conflicts`, then fail initialization with a typed conflict error. Do not overwrite the database row or mark the source as imported. The original file remains untouched for manual reconciliation.
 6. Invalid JSON, invalid IDs, mismatched wrapper IDs, and oversized records fail closed with the source path in the error; source files remain intact. A later retry can proceed after the source is corrected.
 7. Duplicate initialization and repeated imports are idempotent for unchanged source files. A crash during one file transaction leaves neither a partial data row nor a false manifest entry.
-8. Do not silently fall back to file writes after a SQLite error; that could create divergent stores. File fallback is explicit through the existing factory/backend option, and the JSON files remain available until a later, separately approved archival step.
+8. Do not silently fall back to file writes after a SQLite error; that could create divergent stores. File fallback is explicit through `agentStoreBackend: 'file'`. It is a rollback path for deployments still using the legacy JSON dataset, not a transparent mirror of writes already accepted by SQLite: after cutover, switching to file mode will not include newer SQLite-only changes. Keep the SQLite database and legacy JSON sources intact when changing backends.
 
 ## Compatibility and verification plan
 
 - Preserve all 14 existing method names, argument shapes, return values, null/boolean semantics, sorting, limits, secret redaction, screenshot pruning, and task/event bounds.
 - Keep `createFileAgentStore` as the behavioral reference. Run the same contract tests against file and SQLite stores.
 - Test empty database initialization, every legacy record type, exact IDs and relationships, malformed/conflicting source records, interruption after partial import and retry, duplicate initialization, database reopen, transaction rollback, same-task duplicate creation, and concurrent writes through multiple independent store instances.
-- Add a cross-process write test if the CI runtime permits reliable child-process coordination; SQLite locking must still be exercised across independent connections in the normal concurrent-write suite.
+- Current CI verifies concurrent writes through independent SQLite connections in one process. Add a child-process write test before calling multi-process concurrency acceptance complete; SQLite's own transaction locking and busy timeout are configured for multi-process access.
 - Verify Node.js 22.22.3 on Linux and Windows as well as the normal current Node 22 jobs.
 - Do not begin DAG scheduling, worker messaging, durable memory, or artifact exchange in this stage.

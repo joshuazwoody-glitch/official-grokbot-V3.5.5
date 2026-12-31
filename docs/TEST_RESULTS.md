@@ -10,6 +10,25 @@ Last updated: 2026-12-31.
 - Full verification: [53001521679](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001521679) — **SUCCESS** on Linux and Windows. Linux software suites, Docker image build, and X11/noVNC smoke passed; Windows software suites and PowerShell/launcher checks passed.
 - Review follow-up commit: `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164` rejects native async transaction callbacks before invocation and adds a regression test. It adds exact Node.js 22.22.3 checks on Ubuntu and Windows. Full workflow [53002843480](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53002843480) — **SUCCESS**: Linux and Windows full jobs passed, as did exact Node.js 22.22.3 agent-runtime unit and system tests on both operating systems. Linux Docker image build and live X11/noVNC smoke also passed.
 
+## Stage 2 SQLite agent store — first implementation slice
+
+Commit: `fb67686a152d3fa51be85ff721c2c219312a628d`.
+
+[GitHub Actions run 53003879662](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53003879662) — **SUCCESS** on Linux and Windows, plus exact Node.js 22.22.3 jobs on both operating systems.
+
+- File-store / SQLite-store contract parity: PASS.
+- Empty database, close/reopen, and persisted config: PASS.
+- Legacy agent config, conversation history, MCP manifest, and task import: PASS; source JSON bytes unchanged.
+- Partial import recovery after a later invalid source is corrected: PASS; prior committed files are skipped by checksum on retry.
+- Repeated initialization and restart import idempotence: PASS.
+- Changed legacy source conflict: PASS; raw source preserved in conflict table and existing SQLite row unchanged; store initialization fails closed.
+- Concurrent history appends and task-event updates through independent SQLite connections: PASS.
+- Atomic task creation plus initial history append rollback: PASS.
+- Linux Docker image build and X11/noVNC smoke: PASS.
+- Windows PowerShell/launcher checks and all software suites: PASS.
+
+A dedicated child-process concurrency test has not yet been added. The concurrency evidence above is across independent database connections in one process; do not describe it as a cross-process test.
+
 ## Latest complete workflow
 
 [GitHub Actions run 52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185)
