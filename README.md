@@ -47,6 +47,17 @@ Start the runtime host with `npm run host:start` after setting `GROKBOT_RUNTIME_
 - [Roadmap](docs/ROADMAP.md)
 - [Decision records](docs/decisions/)
 
+## Windows 11 setup
+
+The repository includes PowerShell 5.1+ setup scripts and double-click launchers:
+- `install.bat` checks/installs Node.js LTS and Docker Desktop through `winget` when needed, creates separate local bearer tokens in `.env`, installs dependencies, runs desktop-manager tests and builds the Linux desktop image.
+- `start.bat` starts the loopback-only desktop manager and runtime host, restores persisted agent desktops and opens the dashboard at `http://127.0.0.1:8891/dashboard`.
+- `stop.bat` stops managed desktops and both local services while preserving each desktop's persistent home volume.
+- `status.bat` checks authenticated local services and Docker Engine without printing tokens.
+- `update.bat` performs a fast-forward-only update. It refuses to overwrite a dirty Git worktree.
+
+Docker Desktop must be running with its Linux-container backend (normally WSL 2). Keep the generated `.env` private. The Windows GitHub Actions job checks PowerShell parsing and runs the Node test suites on a Windows runner; it does not replace interactive validation on a user's Windows 11 machine. Do not expose either local service or the noVNC viewer to a LAN/public network.
+
 ## Development
 
 Requirements for the desktop POC: Node.js >=22.22.3 and Docker with a working Linux-container backend. In the repository root, copy .env.example to .env and replace both the desktop and runtime-host placeholder bearer tokens with separate randomly generated secrets. Set GROKBOT_ALLOWED_ORIGINS only to exact dashboard origins you control. GROKBOT_BROWSER_ALLOWED_HOSTS is empty by default; add exact public hostnames only when the agent needs browser access.

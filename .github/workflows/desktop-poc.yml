@@ -43,3 +43,29 @@ jobs:
         run: npm run desktop:build
       - name: Launch desktop and smoke-test noVNC
         run: bash scripts/ci/desktop-smoke.sh
+
+  windows-runtime-tests:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate Windows PowerShell scripts and launchers
+        shell: pwsh
+        run: ./scripts/windows/test-scripts.ps1
+      - name: Install workspace dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Run desktop manager tests on Windows
+        run: npm run desktop:test
+      - name: Run universal tool registry tests on Windows
+        run: npm run tools:test
+      - name: Run agent runtime unit tests on Windows
+        run: npm run agent:unit
+      - name: Run agent system integration tests on Windows
+        run: npm run agent:system
+      - name: Run runtime host tests on Windows
+        run: npm run host:test
+      - name: Run MCP supervisor tests on Windows
+        run: npm run mcp:test
