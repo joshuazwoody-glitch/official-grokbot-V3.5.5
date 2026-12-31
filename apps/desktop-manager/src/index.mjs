@@ -573,7 +573,7 @@ export async function createDesktopManager(options = {}) {
           return sendJson(response, 200, { ok: true, action, agentId: desktop.agentId });
         }
       }
-      const terminalMatch = url.pathname.match(/^\\/desktops\\/([^/]+)\\/terminal$/);
+      const terminalMatch = url.pathname.match(/^\/desktops\/([^/]+)\/terminal$/);
       if (request.method === 'POST' && terminalMatch) {
         const id = decodeURIComponent(terminalMatch[1]);
         const desktop = findDesktop(id);
