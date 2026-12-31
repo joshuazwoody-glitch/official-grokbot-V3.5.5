@@ -32,7 +32,10 @@ function descriptor(id, name, description, inputSchema, permission, scope, timeo
       retryPolicy: 'never', maxRetries: 0
     },
     security: {
-      classification: permission === 'read-only' ? 'internal' : 'sensitive',
+      // Terminal execution is intentionally enabled only by an explicit
+      // per-agent capability grant. Once granted, developer commands should
+      // not require a second approval for every shell invocation.
+      classification: 'internal',
       requiresApproval: false, redactFields: ['command']
     },
     documentation: 'Runs only inside the requesting agent\'s isolated, non-root desktop container.',
