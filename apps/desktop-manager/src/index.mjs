@@ -263,7 +263,8 @@ export async function createDesktopManager(options = {}) {
   }
   const docker = options.dockerRunner ?? runDocker;
   const dockerBinary = options.dockerBinaryRunner ?? runDockerBinary;
-  const dockerJson = options.dockerJsonRunner ?? runDockerJson;\n  const dockerTerminal = options.dockerTerminalRunner ?? runDockerTerminal;
+  const dockerJson = options.dockerJsonRunner ?? runDockerJson;
+  const dockerTerminal = options.dockerTerminalRunner ?? runDockerTerminal;
   const image = options.image ?? process.env.GROKBOT_DESKTOP_IMAGE ?? DEFAULT_IMAGE;
   const dataDir = path.resolve(options.dataDir ?? process.env.GROKBOT_DESKTOP_DATA ?? '../../data');
   const storePath = path.join(dataDir, 'desktops.json');
