@@ -1,29 +1,64 @@
 # Test results
 
-Last updated: 2026-12-30.
+Last updated: 2026-12-31.
 
-| Test | Status | Evidence |
+## Latest complete workflow
+
+[GitHub Actions run 52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185)
+
+- Commit: `621905c7e7e8c9205bf24ae486572a72c84a4904`
+- Branch: `phase-0-docs-desktop-poc`
+- Workflow: `Desktop POC`
+- Event: push
+- Overall conclusion: **success**
+- Linux job `desktop-manager-tests`: **success**
+- Windows job `windows-runtime-tests`: **success**
+
+### Linux job steps
+
+- Dependency installation: PASS.
+- Desktop manager tests: PASS.
+- Universal tool registry tests: PASS.
+- Agent runtime unit tests: PASS.
+- Agent system integration tests: PASS.
+- Runtime host tests: PASS.
+- MCP supervisor tests: PASS.
+- Docker desktop image build: PASS.
+- Live X11/noVNC container smoke test: PASS.
+
+### Windows job steps
+
+- PowerShell syntax and launcher validation: PASS.
+- Workspace dependency installation: PASS.
+- Desktop manager tests: PASS.
+- Universal tool registry tests: PASS.
+- Agent runtime unit tests: PASS.
+- Agent system integration tests: PASS.
+- Runtime host tests: PASS.
+- MCP supervisor tests: PASS.
+
+The workflow job summaries confirm all listed steps succeeded. This record does not invent per-suite test counts; consult the linked run logs for individual test totals.
+
+## Previous checkpoint
+
+[GitHub Actions run 52993592120](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52993592120) on commit `55ffd96ce98f32244fce7b68cadacc565c409b54` also passed the Linux desktop image build and live noVNC smoke, along with the software suites.
+
+## Acceptance not yet demonstrated
+
+| Test | Status | Why |
 |---|---|---|
-| Repository bootstrap | PASS | README commit 75d0c31f75dd6bc04f24c908b64d217364501afd created on main |
-| Feature branch | PASS | `phase-0-docs-desktop-poc` exists |
-| Donor license review | PASS | Free-Grok-Bot LICENSE and THIRD_PARTY_NOTICES inspected |
-| Earlier CI debugging runs | FAIL, corrected | Runs 52786873326, 52787166183 and 52787287673 exposed incorrect test assertions and an over-escaped key validator; subsequent fixes were verified |
-| Desktop manager tests | PASS | Run 52788142987, commit 1ccbdd8, Node v22.24.0: 10 passed, 0 failed |
-| Universal tool registry tests | PASS | Run 52788142987, commit 1ccbdd8, Node v22.24.0: 15 passed, 0 failed |
-| File-backed tool store tests | PENDING | Added persistence, task-filtering, agent-boundary, redaction, artifact-integrity, and concurrent append tests; await CI |
-| Docker GUI image build | PASS | Run 52788142987: `docker build -t grokbot-desktop:dev ./runtimes/docker-desktop` completed |
-| Container/noVNC smoke | PASS | Run 52788142987: X11 available, x11vnc running, noVNC page served, host publishing bound to 127.0.0.1, and UID 10001 verified |
-| Interactive browser session on Windows | NOT RUN | Requires the target Windows/Docker host |
-| Two-desktop persistence/isolation on Windows | NOT RUN | Requires the target Windows/Docker host |
-| Windows smoke test | NOT RUN | Requires target Windows environment |
+| Interactive browser viewing on target Windows 11 host | NOT RUN | Requires live testing on the user's computer |
+| Desktop takeover and real agent interaction on target host | NOT RUN | Not covered by GitHub-hosted CI |
+| Two-desktop isolation and persistent home-volume recovery on target host | NOT RUN | Requires multi-desktop host acceptance |
+| Clean Windows 11 install/start/stop/update with Docker Desktop | NOT RUN | Windows CI validates scripts and Node suites, not the target machine's Docker Desktop workflow |
+| Live provider credential and vendor model checks | NOT RUN | Provider protocol tests use stub HTTP responses; credentials and vendor availability are not validated |
+| Full browser E2E of dashboard workflows | NOT RUN | Host/API and static/CSP tests do not substitute for end-to-end browser testing |
 
-A successful CI smoke test verifies that the Linux container starts and serves its viewer page. It does not prove an interactive browser session on the target PC. Never change NOT RUN without direct evidence.
+## Verification history
 
-| Agent runtime and MCP/desktop integration | PASS on baseline | Run 52797527566: runtime, registry, MCP, host, desktop and container smoke passed before browser CDP was added |
-| Playwright browser adapter tests | PENDING | Per-agent grants, URL allowlist/private-address, DOM inspection, approval-gated actions and subresource route tests added |
-| Browser grant revoke tests | PENDING | Coverage added for disabling and explicit revocation of mutating browser tools while retaining read-only inspection |
-| Chromium CDP + Playwright smoke | PENDING | CI connects to Chromium in Docker, fills a field, clicks a button, verifies DOM state and captures a PNG |
-| Browser policy test correction | COMMITTED | Earlier failures were incorrect expectations (TOOL_UNAUTHORIZED and sorted read-only tool order); corrected on the feature branch |
+Earlier successful runs include:
+- [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52788142987): initial desktop manager/tool registry tests, Docker image build and noVNC smoke.
+- [52818373561](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52818373561): agent runtime, filesystem registry integration, Docker build and browser/container smoke.
+- [52986463525](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52986463525): six software test groups, Docker image build and desktop/noVNC/terminal smoke.
 
-| Agent runtime + filesystem workspace integration | PASS | Run 52818373561, commit 905154c1fc3180b5d8610ccb1cb70e77074fd987: system test verifies a model function call writes src/main.mjs inside its own workspace, then reads and searches it; all software suites, Docker build and desktop/browser smoke passed |
-| Workspace search directory budget and real Docker smoke | PENDING | Commit cb67008fd52cbfc314353ab44307d6fb3eb41272 adds a 100-directory ceiling and validates search of ci/smoke.txt inside the running desktop container; run 52819435952 is in progress |
+Historical pending entries from earlier checkpoints are superseded by the latest workflow above. Preserve the distinction between automated CI and target-host acceptance.
