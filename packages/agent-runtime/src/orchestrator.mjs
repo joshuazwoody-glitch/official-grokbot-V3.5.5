@@ -115,7 +115,7 @@ export function createAgentOrchestrator(options = {}) {
     return config;
   }
 
-  async function validateDependencies(parentTask, dependencies) {
+  async function assertDependenciesComplete(parentTask, dependencies) {
     const linked = new Set((parentTask.events ?? [])
       .filter((event) => event?.type === 'delegation.completed')
       .map((event) => event.workerAgentId + ':' + event.workerTaskId));
@@ -147,7 +147,7 @@ export function createAgentOrchestrator(options = {}) {
     }
 
     const dependencies = validateDependencies(input.dependsOn);
-    await validateDependencies(parentTask, dependencies);
+    await assertDependenciesComplete(parentTask, dependencies);
     const childCount = (parentTask.events ?? []).filter((event) => event?.type === 'delegation.started').length;
     if (childCount >= MAX_CHILD_TASKS) throw new Error('Parent task reached its four-child delegation budget');
     if (countActive(activeCoordinators, coordinatorAgentId) >= MAX_PER_COORDINATOR) {
