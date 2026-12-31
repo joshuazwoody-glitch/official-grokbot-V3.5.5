@@ -5,9 +5,10 @@ Last updated: 2026-12-31.
 ## Stage 1 SQLite infrastructure
 
 - Initial source commit: `a794fdc93e9affb37c3ce26dada517f3867f70e2`.
-- Initial CI: [53001346830](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001346830) — Linux and Windows both failed in the new migration rollback test. The issue was that the test expected the migration metadata table to survive a transaction that intentionally rolled back its creation.
-- Fix: initialize the migration metadata table before beginning the transaction that applies schema migrations. The schema migration and its applied-checksum record remain atomic.
-- Corrected commit CI is pending. No Stage 1 test pass is claimed yet.
+- Initial CI: [53001346830](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001346830) — Linux and Windows failed in the migration-bootstrap rollback test.
+- Fix commit: `f0ddf642c2cfa38dc7b942b18f35fa48e94c86d9`; initialize migration metadata before the atomic schema-migration transaction.
+- Full verification: [53001521679](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001521679) — **SUCCESS** on Linux and Windows. Linux software suites, Docker image build, and X11/noVNC smoke passed; Windows software suites and PowerShell/launcher checks passed.
+- Review follow-up commit: `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164` rejects native async transaction callbacks before invocation and adds a regression test. It adds exact Node.js 22.22.3 checks on Ubuntu and Windows. Full workflow [53002843480](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53002843480) — **SUCCESS**: Linux and Windows full jobs passed, as did exact Node.js 22.22.3 agent-runtime unit and system tests on both operating systems. Linux Docker image build and live X11/noVNC smoke also passed.
 
 ## Latest complete workflow
 

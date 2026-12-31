@@ -6,8 +6,9 @@ Last updated: 2026-12-31.
 
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
-- Verified HEAD at review start: `621905c7e7e8c9205bf24ae486572a72c84a4904`
-- Latest complete CI at review start: [52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185) — success on Linux and Windows jobs.
+- Verified implementation HEAD: `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164`
+- Stage 1 complete CI: [53001521679](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001521679) — success on Linux and Windows jobs.
+- Review-fix CI: [53002843480](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53002843480) — success on Linux and Windows full jobs and exact-minimum Node.js 22.22.3 jobs.
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
 
 ## Implemented foundations
@@ -34,7 +35,11 @@ This is automated GitHub-hosted CI evidence. It is not proof of interactive oper
 
 ## Remaining work
 
-### Stage 1 database infrastructure\n- Added a Node built-in `node:sqlite` adapter with secure local file creation, foreign-key enforcement, WAL/FULL-sync settings, bounded busy timeout, synchronous transaction helper, ordered checksum-verified migrations and rollback behavior.\n- Added focused database adapter/migration tests. This does not yet switch live agent/task persistence from JSON files.\n- CI verification for the source commit is pending; no test pass is claimed.\n\n## Highest-priority architecture dependency
+### Stage 1 database infrastructure
+- Implemented a dependency-free `node:sqlite` adapter with secure local file creation, foreign-key enforcement, WAL/FULL-sync settings, bounded busy timeout, synchronous transactions, ordered checksum-verified migrations, and rollback/repeatability tests.
+- Full Stage 1 CI passed on Linux and Windows in run `53001521679`. The follow-up async-callback guard and exact Node.js 22.22.3 matrix are committed as `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164`; full CI run `53002843480` passed.
+
+## Highest-priority architecture dependency
 - Replace file-backed agent/task persistence with a transactional, versioned SQLite implementation behind the existing store contract.
 - Preserve/migrate existing JSON records safely and test concurrent writes, crash consistency, backup/restore and authorization boundaries.
 - Confirm the SQLite runtime works on supported Windows Node versions without introducing fragile native build requirements.

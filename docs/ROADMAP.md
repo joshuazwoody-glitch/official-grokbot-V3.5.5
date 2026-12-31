@@ -36,11 +36,11 @@ The dashboard is served by the same-origin runtime host and calls authenticated 
 
 ## Stage 1 — SQLite database infrastructure
 
-Implemented a dependency-free adapter using Node built-in `node:sqlite`, secure local database creation, foreign-key/WAL/FULL-sync settings, synchronous transaction boundaries, ordered versioned migrations, checksums and rollback/repeatability tests. The live agent store remains file-backed until later stages. Initial CI run 53001346830 exposed a migration-bootstrap test expectation issue on both Linux and Windows; the tracking table is now initialized before the atomic migration transaction, and the corrected commit is awaiting CI.
+Implemented and verified the dependency-free Node built-in `node:sqlite` adapter. Commit `f0ddf642c2cfa38dc7b942b18f35fa48e94c86d9` passed full Linux and Windows CI in [run 53001521679](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53001521679), including all software suites, Linux Docker image build, and live X11/noVNC smoke. The follow-up review fix for pre-invocation async callback rejection and exact Node.js 22.22.3 verification is in commit `bfaff2c3cc8124d5d840b4f2dd84c99e6030b164`; full Linux and Windows CI, including both exact-minimum Node.js jobs, passed in [run 53002843480](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53002843480). The live agent store remains file-backed pending Stage 2.
 
 ## Next dependency-aware milestone
 
-Build a transactional persistence foundation before expanding orchestration into a general DAG/message scheduler or adding durable memory. Migrate the current file-backed agent/task state behind its existing store contract to a versioned SQLite implementation, with migrations, atomic task/event updates, process coordination, backup/restore and compatibility tests. Avoid introducing a native dependency that makes Windows installation fragile; verify the chosen SQLite runtime against the repository's supported Node versions before adoption.
+Stage 2 design is recorded in [SQLITE_AGENT_STORE_DESIGN.md](SQLITE_AGENT_STORE_DESIGN.md). Map every current store method, consumer, JSON record, and write path before implementing a SQLite-backed store behind the asynchronous contract. Preserve the JSON fallback and never overwrite/delete legacy records; import per file with checksums, conflict preservation, and crash-resumable transactions. Do not start DAG scheduling or messaging until Stage 2 passes parity and concurrency tests.
 
 ## Autonomous development rules
 
