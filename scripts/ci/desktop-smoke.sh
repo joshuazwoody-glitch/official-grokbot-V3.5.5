@@ -166,4 +166,108 @@ then
   exit 1
 fi
 
+# Verify the installed development toolchain, including the repository's Node engine.
+docker exec "$CONTAINER" node -e '
+const [major, minor, patch] = process.versions.node.split(".").map(Number);
+if (major < 22 || (major === 22 && (minor < 22 || (minor === 22 && patch < 3)))) {
+  throw new Error("Node.js 22.22.3 or newer is required; found " + process.versions.node);
+}
+console.log("Node.js " + process.versions.node + " passed the minimum-version check.");
+'
+docker exec "$CONTAINER" git --version >/dev/null
+
+# Start and poll a real shell command through the container-side job manager.
+COMMAND_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"start","commandId":"$COMMAND_ID","command":"printf 'terminal-ok\\n'; git --version; node --version; pwd","cwd":".","timeoutMs":15000,"maxOutputBytes":8192}
+JSON
+TERMINAL_RESULT=""
+for _ in $(seq 1 30); do
+  TERMINAL_RESULT="$(docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"poll","commandId":"$COMMAND_ID"}
+JSON
+)"
+  TERMINAL_STATUS="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' <<<"$TERMINAL_RESULT")"
+  if [ "$TERMINAL_STATUS" = "completed" ] || [ "$TERMINAL_STATUS" = "failed" ]; then break; fi
+  sleep 0.2
+done
+python3 - "$TERMINAL_RESULT" <<'PY'
+import json
+import sys
+result = json.loads(sys.argv[1])
+if result.get("status") != "completed" or result.get("exitCode") != 0:
+    raise SystemExit("Terminal smoke command did not complete: " + json.dumps(result))
+output = result.get("stdout", "")
+for expected in ("terminal-ok", "git version", "v22.", "/home/grokbot/workspace"):
+    if expected not in output:
+        raise SystemExit("Terminal output is missing " + expected + ": " + output)
+print("Isolated terminal execution, Node.js, Git and workspace cwd passed.")
+PY
+
+# Cancellation must terminate a running process group and report its final state.
+CANCEL_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"start","commandId":"$CANCEL_ID","command":"sleep 30","timeoutMs":60000,"maxOutputBytes":4096}
+JSON
+docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"cancel","commandId":"$CANCEL_ID"}
+JSON
+CANCEL_RESULT=""
+for _ in $(seq 1 30); do
+  CANCEL_RESULT="$(docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"poll","commandId":"$CANCEL_ID"}
+JSON
+)"
+  CANCEL_STATUS="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' <<<"$CANCEL_RESULT")"
+  if [ "$CANCEL_STATUS" = "cancelled" ]; then break; fi
+  sleep 0.2
+done
+if [ "$CANCEL_STATUS" != "cancelled" ]; then
+  echo "Terminal cancellation failed: $CANCEL_RESULT" >&2
+  exit 1
+fi
+echo "Terminal process cancellation passed."
+
+# A command deadline is enforced inside the desktop even if the manager keeps waiting.
+TIMEOUT_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"start","commandId":"$TIMEOUT_ID","command":"sleep 5","timeoutMs":1000,"maxOutputBytes":4096}
+JSON
+TIMEOUT_RESULT=""
+for _ in $(seq 1 30); do
+  TIMEOUT_RESULT="$(docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"poll","commandId":"$TIMEOUT_ID"}
+JSON
+)"
+  TIMEOUT_STATUS="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' <<<"$TIMEOUT_RESULT")"
+  if [ "$TIMEOUT_STATUS" = "timed_out" ]; then break; fi
+  sleep 0.2
+done
+if [ "$TIMEOUT_STATUS" != "timed_out" ]; then
+  echo "Terminal timeout enforcement failed: $TIMEOUT_RESULT" >&2
+  exit 1
+fi
+echo "Terminal timeout enforcement passed."
+
+# Output is capped and the command is terminated when it exceeds its budget.
+LIMIT_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"start","commandId":"$LIMIT_ID","command":"python3 -c \\\"print('X' * 8192)\\\"","timeoutMs":10000,"maxOutputBytes":1024}
+JSON
+LIMIT_RESULT=""
+for _ in $(seq 1 30); do
+  LIMIT_RESULT="$(docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
+{"operation":"poll","commandId":"$LIMIT_ID"}
+JSON
+)"
+  LIMIT_STATUS="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' <<<"$LIMIT_RESULT")"
+  if [ "$LIMIT_STATUS" = "output_limited" ]; then break; fi
+  sleep 0.2
+done
+if [ "$LIMIT_STATUS" != "output_limited" ]; then
+  echo "Terminal output limit failed: $LIMIT_RESULT" >&2
+  exit 1
+fi
+echo "Terminal output bound passed."
+
 echo "Desktop smoke test passed: X11, x11vnc, noVNC page, loopback-only Playwright CDP relay, loopback publishing and UID $USER_ID."
