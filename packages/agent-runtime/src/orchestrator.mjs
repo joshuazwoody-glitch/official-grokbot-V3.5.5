@@ -193,26 +193,18 @@ export function createAgentOrchestrator(options = {}) {
       globalActive++;
       attemptsUsed++;
 
-      // Persist the worker identity before dispatch so dashboards can show
-      // an accurate running child even while the specialist initializes.
-      await emitParent(coordinatorAgentId, parentTaskId, {
-        type: 'delegation.worker.started',
-        role: input.role,
-        workerAgentId,
-        workerTaskId,
-        attempt: index + 1,
-        dependencies
-      });
-
       let result = null;
       let failure = null;
       try {
+        // Persist exactly one child-start event while inside the cleanup
+        // scope so a storage failure cannot leak in-memory concurrency slots.
         await emitParent(coordinatorAgentId, parentTaskId, {
           type: 'delegation.worker.started',
           role: input.role,
           workerAgentId,
           workerTaskId,
-          attempt: index + 1
+          attempt: index + 1,
+          dependencies
         });
         result = await runTurn({
           agentId: workerAgentId, taskId: workerTaskId, input: input.task,
