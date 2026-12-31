@@ -272,9 +272,15 @@ test('preserves screenshot image blocks from tool outputs for vision-capable pro
         ]
       }]
     });
-    const content = anthropic ? sent.messages[0].content : sent.messages[1].content;
-    assert.ok(Array.isArray(content), providerId);
-    assert.ok(content.some((part) => part.type === (anthropic ? 'image' : 'image_url')), providerId);
+    if (anthropic) {
+      const toolResult = sent.messages[0].content.find((part) => part.type === 'tool_result');
+      assert.ok(Array.isArray(toolResult?.content), providerId);
+      assert.ok(toolResult.content.some((part) => part.type === 'image'), providerId);
+    } else {
+      const content = sent.messages[1].content;
+      assert.ok(Array.isArray(content), providerId);
+      assert.ok(content.some((part) => part.type === 'image_url'), providerId);
+    }
   }
 });
 
