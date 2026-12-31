@@ -6,7 +6,7 @@
 | 1 — Desktop POC | Docker GUI image, per-agent volume/network, loopback noVNC, lifecycle manager, tests | Image builds; real create/view/stop/restart/delete works; persistence and two-desktop isolation proven |
 | 2 — Tool registry | Descriptor schema, discovery, assignments, validation, executor, audit | Discover/call/invalid input/permission denial/output validation/traces pass |
 | 3 — MCP/connectors | Official SDK, stdio and Streamable HTTP, discovery, credentials and health | Transport-specific tests pass |
-| 4 — Desktop tools | Screenshot, click, type, key, clipboard, Playwright, isolated terminal | Agent controls own desktop and cannot address another |
+| 4 — Desktop tools | Screenshot, click, type, key, Playwright, per-agent filesystem, isolated terminal | Agent tools remain agent-scoped; command and filesystem limits pass in the container smoke test |
 | 5 — Agent runtime | Adapt donor loop, Quinn/Bob, specialists, task DAG, budgets/retries/cancel | Multi-tool task produces artifact and audit trace |
 | 6 — Provider routing | Provider adapters, model capabilities, per-agent models, compatible fallback | Fallback respects capability requirements |
 | 7 — Dashboard | Agents, viewer, Tools, MCP, assignments, health, approvals and history | Authenticated API and E2E tests pass |
