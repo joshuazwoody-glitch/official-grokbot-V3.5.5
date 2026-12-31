@@ -71,7 +71,8 @@ export function createTerminalRegistryAdapter(options = {}) {
       }
       if (input.cwd !== undefined &&
           (typeof input.cwd !== 'string' || input.cwd.length > 1024 || input.cwd.includes('\\') ||
-           input.cwd.startsWith('/') || input.cwd.split('/').some((part) => part === '..' || part === ''))) {
+           input.cwd.startsWith('/') || (input.cwd !== '' && input.cwd !== '.' &&
+           input.cwd.split('/').some((part) => part === '.' || part === '..' || part === '')))) {
         throw new Error('Working directory must be a safe relative workspace path');
       }
       if (input.timeoutMs !== undefined &&
@@ -97,7 +98,7 @@ export function createTerminalRegistryAdapter(options = {}) {
     const payload = operation === 'start'
       ? {
           operation, commandId, command: input.command,
-          cwd: input.cwd ?? '.', timeoutMs: input.timeoutMs ?? 60000,
+          cwd: input.cwd || '.', timeoutMs: input.timeoutMs ?? 60000,
           maxOutputBytes: input.maxOutputBytes ?? MAX_OUTPUT_BYTES
         }
       : { operation, commandId };
