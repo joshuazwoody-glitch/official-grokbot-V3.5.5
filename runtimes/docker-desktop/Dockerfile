@@ -20,6 +20,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 --shell /bin/bash grokbot \
     && mkdir -p /home/grokbot/.config /home/grokbot/workspace /home/grokbot/.grokbot/terminal /tmp/.X11-unix \
+    && git config --file /home/grokbot/.gitconfig user.name 'GrokBot Agent' \
+    && git config --file /home/grokbot/.gitconfig user.email 'agent@grokbot.local' \
     && chown -R 10001:10001 /home/grokbot /tmp/.X11-unix
 
 COPY start-desktop.sh /usr/local/bin/start-desktop
