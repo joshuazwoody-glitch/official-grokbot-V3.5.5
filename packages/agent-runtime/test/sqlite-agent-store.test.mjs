@@ -163,7 +163,8 @@ test('changed legacy source is preserved as a conflict and never overwrites SQLi
   const db = await createSqliteDatabase({ filename: path.join(dir, 'agent-store.sqlite') });
   t.after(() => db.close());
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM legacy_import_conflicts').get().count, 1);
-  assert.deepEqual(await store.getAgentConfig('agent-a').catch((error) => error), null);
+  const stored = db.prepare('SELECT config_json FROM agent_configs WHERE agent_id = ?').get('agent-a');
+  assert.deepEqual(JSON.parse(stored.config_json), { name: 'Original' });
   const row = db.prepare('SELECT raw_json FROM legacy_import_conflicts').get();
   assert.match(row.raw_json, /Changed legacy file/);
 });
