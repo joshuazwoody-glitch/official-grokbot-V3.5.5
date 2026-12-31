@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -200,4 +201,48 @@ test('createTaskWithHistory commits task and first history item atomically', asy
     [{ role: 'user', content: 'must rollback' }]
   ), { code: 'TASK_EXISTS' });
   assert.deepEqual(await store.loadHistory('agent-a'), []);
+});
+
+test('cross-process SQLite writers preserve every concurrent history append', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-processes-'));
+  const verifier = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await verifier.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const moduleUrl = new URL('../src/sqlite-agent-store.mjs', import.meta.url).href;
+  const childScript = `
+    import { createSqliteAgentStore } from ${JSON.stringify(moduleUrl)};
+    const [dataDir, prefix] = process.argv.slice(1);
+    const store = createSqliteAgentStore({ dataDir, busyTimeoutMs: 10000 });
+    try {
+      await store.initialize();
+      await Promise.all(Array.from({ length: 20 }, (_, index) =>
+        store.appendHistory('agent-a', [{ role: 'user', content: prefix + '-' + index }])
+      ));
+    } finally {
+      await store.close();
+    }
+  `;
+  function runWriter(prefix) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', childScript, dir, prefix], {
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      child.once('error', reject);
+      child.once('close', (code, signal) => {
+        if (code === 0) resolve({ prefix, stdout });
+        else reject(new Error('SQLite writer ' + prefix + ' failed (code=' + code + ', signal=' + signal + '): ' + stderr + stdout));
+      });
+    });
+  }
+  await Promise.all(['process-a', 'process-b', 'process-c'].map(runWriter));
+  await verifier.initialize();
+  const history = await verifier.loadHistory('agent-a');
+  assert.equal(history.length, 60);
+  assert.equal(new Set(history.map((item) => item.content)).size, 60);
+  for (const prefix of ['process-a', 'process-b', 'process-c']) {
+    assert.equal(history.filter((item) => item.content.startsWith(prefix + '-')).length, 20);
+  }
 });
