@@ -18,7 +18,7 @@ SCRIPT = "/usr/local/bin/grokbot-terminal"
 JOB_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 MAX_COMMAND = 8192
 MAX_TIMEOUT_MS = 120000
-MAX_OUTPUT = 128 * 1024
+MAX_OUTPUT = 64 * 1024
 MAX_ACTIVE = 3
 MAX_HISTORY = 50
 TERMINATION_GRACE = 1.5
@@ -306,7 +306,9 @@ def poll(command_id):
     def read_bounded(filename):
         try:
             with open(directory / filename, "rb") as stream:
-                return stream.read(MAX_OUTPUT).decode("utf-8", errors="replace")
+                raw = stream.read(MAX_OUTPUT)
+            text = raw.decode("utf-8", errors="replace")
+            return "".join(ch if ord(ch) >= 32 or ch in "\\t\\r\\n" else "?" for ch in text)
         except FileNotFoundError:
             return ""
     return {
