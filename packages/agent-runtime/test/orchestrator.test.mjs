@@ -260,7 +260,9 @@ test('async manual delegation returns a durable parent ID immediately and can be
   assert.equal(adapter.cancel('quinn', parentTaskId), true);
 
   let parent;
-  for (let attempt = 0; attempt < 50; attempt++) {
+  // Windows filesystem-backed task updates can take longer under the full
+  // CI matrix; poll for a bounded five seconds rather than failing at 500ms.
+  for (let attempt = 0; attempt < 500; attempt++) {
     parent = await store.getTask('quinn', parentTaskId);
     if (parent.status !== 'running') break;
     await new Promise((resolve) => setTimeout(resolve, 10));
