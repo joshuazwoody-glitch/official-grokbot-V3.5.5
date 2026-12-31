@@ -62,3 +62,12 @@ The registry remains in-memory for descriptor/executor registration, and now has
 ## Acceptance suite
 
 Test discovery, success, malformed input, unauthorized denial, structured errors, long-running monitoring/cancel, MCP discovery, multi-tool sequence, task-linked result persistence, approval for sensitive actions and cross-agent isolation. Test each connector individually and publish its capability matrix; MCP support does not imply every third-party integration.
+
+
+## Isolated terminal/developer adapter
+
+The agent runtime includes an opt-in terminal adapter registered through the universal authorization registry. `terminal.start` starts a shell job, `terminal.poll` retrieves bounded output/status, and `terminal.cancel` requests process-group termination. The desktop manager dispatches only the fixed `grokbot-terminal` helper inside the requesting agent's existing container; it does not expose a Docker exec API or accept caller-selected Docker arguments.
+
+The per-agent persistent workspace is `/home/grokbot/workspace`. The container image supplies Git, Node.js 22/npm, Python 3, and native build tools. The shell environment is intentionally minimal and contains no host secrets or Git/SSH credentials. Public clone/build/test workflows are supported; authenticated private repository cloning is not wired yet.
+
+Commands have explicit limits and run in the agent's own non-root desktop with a read-only root filesystem, per-agent home volume, and the container CPU/memory/PID limits. The tool assignment is separate from filesystem and browser grants. Terminal execution remains a trusted-local capability, not a hostile-code or multi-tenant security boundary; network egress filtering and a stronger storage quota are still open work.
