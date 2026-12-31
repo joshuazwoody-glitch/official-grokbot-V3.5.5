@@ -6,6 +6,7 @@ import { createMcpRegistryBridge, createRegistryMcpAuthorizer } from '../../mcp-
 import { createDesktopRegistryAdapter } from './desktop-adapter.mjs';
 import { createPlaywrightBrowserAdapter } from './browser-adapter.mjs';
 import { createFilesystemRegistryAdapter } from './filesystem-adapter.mjs';
+import { createTerminalRegistryAdapter } from './terminal-adapter.mjs';
 import { createAgentRuntime } from './runtime.mjs';
 import { createFileAgentStore } from './agent-store.mjs';
 import { createResponsesApiModel } from './responses-model.mjs';
@@ -57,6 +58,14 @@ export function createGrokBotSystem(options = {}) {
     chromium: options.chromium
   });
   const filesystemAdapter = options.filesystemAdapter ?? createFilesystemRegistryAdapter({
+    registry,
+    desktopAdapter,
+    managerUrl: options.desktopManagerUrl ?? process.env.GROKBOT_DESKTOP_MANAGER_URL ?? 'http://127.0.0.1:8890',
+    token: options.desktopManagerToken ?? process.env.GROKBOT_DESKTOP_TOKEN,
+    fetchImpl: options.desktopFetch
+  });
+
+  const terminalAdapter = options.terminalAdapter ?? createTerminalRegistryAdapter({
     registry,
     desktopAdapter,
     managerUrl: options.desktopManagerUrl ?? process.env.GROKBOT_DESKTOP_MANAGER_URL ?? 'http://127.0.0.1:8890',
@@ -130,6 +139,7 @@ export function createGrokBotSystem(options = {}) {
       allowBrowserControl: config.allowBrowserControl ?? previousConfig?.allowBrowserControl ?? false,
       allowFilesystemAccess: config.allowFilesystemAccess ?? previousConfig?.allowFilesystemAccess ?? false,
       allowFilesystemWrite: config.allowFilesystemWrite ?? previousConfig?.allowFilesystemWrite ?? false,
+      allowTerminalExecution: config.allowTerminalExecution ?? previousConfig?.allowTerminalExecution ?? false,
       toolAssignments,
       metadata: config.metadata ?? previousConfig?.metadata ?? {}
     });
@@ -148,6 +158,11 @@ export function createGrokBotSystem(options = {}) {
     if (previousConfig?.allowBrowserControl === true && safeConfig.allowBrowserControl !== true) {
       for (const toolId of ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll']) {
         registry.revokeAgentTool(agentId, toolId);
+      }
+    }
+    if (previousConfig?.allowTerminalExecution === true && safeConfig.allowTerminalExecution !== true) {
+      for (const id of ['terminal.start', 'terminal.poll', 'terminal.cancel']) {
+        registry.revokeAgentTool(agentId, id);
       }
     }
     const desktopTools = desktopAdapter.assignAgent(agentId, {
@@ -171,6 +186,9 @@ export function createGrokBotSystem(options = {}) {
       allowFilesystemAccess: safeConfig.allowFilesystemAccess,
       allowFilesystemWrite: safeConfig.allowFilesystemWrite
     });
+    const terminalTools = terminalAdapter.assignAgent(agentId, {
+      allowTerminalExecution: safeConfig.allowTerminalExecution
+    });
     for (const assignment of safeConfig.toolAssignments) {
       registry.assignAgentTool(agentId, assignment.toolId, {
         scopes: assignment.scopes ?? [],
@@ -180,7 +198,7 @@ export function createGrokBotSystem(options = {}) {
     return {
       agentId,
       config: safeConfig,
-      assignedTools: [...desktopTools, ...browserTools, ...filesystemTools],
+      assignedTools: [...desktopTools, ...browserTools, ...filesystemTools, ...terminalTools],
       discoveredTools: registry.discover(agentId).map((tool) => ({
         id: tool.id, version: tool.version, name: tool.name, permission: tool.permissions.level
       }))
@@ -280,6 +298,7 @@ export function createGrokBotSystem(options = {}) {
             allowFilesystemAccess: config.allowFilesystemAccess === true,
             allowFilesystemWrite: config.allowFilesystemWrite === true
           });
+          terminalAdapter.assignAgent(agentId, { allowTerminalExecution: config.allowTerminalExecution === true });
           for (const assignment of config.toolAssignments ?? []) {
             registry.assignAgentTool(agentId, assignment.toolId, {
               scopes: assignment.scopes ?? [],
@@ -375,6 +394,7 @@ export function createGrokBotSystem(options = {}) {
     ensureDesktop: (agentId, signal) => desktopAdapter.ensureDesktop(agentId, signal),
     browserAdapter,
     filesystemAdapter,
+    terminalAdapter,
     listMcpServers: () => supervisor.listServers(),
     mcpHealth: (serverId, agentId) => supervisor.health(serverId, agentId),
     listApprovals: () => approvalBroker.listPending(),
