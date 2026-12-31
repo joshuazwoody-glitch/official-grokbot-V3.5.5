@@ -527,3 +527,43 @@ test('revoking one browser control tool disables all mutating browser tools but 
   assert.ok(!ids.includes('browser.fill'));
   assert.ok(!ids.includes('browser.scroll'));
 });
+
+
+test('terminal execution is opt-in, revocable and restored from persistent agent configuration', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-terminal-'));
+  const desktop = await fakeDesktopManager(t);
+  const system = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  const baseline = await system.registerAgent('agent-system', { name: 'Developer' });
+  assert.ok(!baseline.discoveredTools.some((tool) => tool.id.startsWith('terminal.')));
+
+  const enabled = await system.registerAgent('agent-system', { allowTerminalExecution: true });
+  assert.deepEqual(
+    enabled.discoveredTools.filter((tool) => tool.id.startsWith('terminal.')).map((tool) => tool.id).sort(),
+    ['terminal.cancel', 'terminal.poll', 'terminal.start']
+  );
+  assert.equal((await system.getAgentConfig('agent-system')).allowTerminalExecution, true);
+
+  const disabled = await system.registerAgent('agent-system', { allowTerminalExecution: false });
+  assert.ok(!disabled.discoveredTools.some((tool) => tool.id.startsWith('terminal.')));
+  assert.equal((await system.getAgentConfig('agent-system')).allowTerminalExecution, false);
+
+  await system.registerAgent('agent-system', { allowTerminalExecution: true });
+  await system.close();
+  const restored = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+  });
+  const report = await restored.initialize();
+  assert.deepEqual(report.restoredAgents, ['agent-system']);
+  assert.deepEqual(
+    restored.discoverTools('agent-system').filter((tool) => tool.id.startsWith('terminal.')).map((tool) => tool.id).sort(),
+    ['terminal.cancel', 'terminal.poll', 'terminal.start']
+  );
+  await restored.close();
+});
