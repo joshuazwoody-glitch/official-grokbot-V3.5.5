@@ -308,7 +308,7 @@ def poll(command_id):
             with open(directory / filename, "rb") as stream:
                 raw = stream.read(MAX_OUTPUT)
             text = raw.decode("utf-8", errors="replace")
-            return "".join(ch if ord(ch) >= 32 or ch in "\\t\\r\\n" else "?" for ch in text)
+            return "".join(ch if ord(ch) >= 32 or ch in "\t\r\n" else "?" for ch in text)
         except FileNotFoundError:
             return ""
     return {
