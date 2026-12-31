@@ -564,7 +564,7 @@ test('terminal execution is opt-in, revocable and restored from persistent agent
   await system.registerAgent('agent-system', { allowTerminalExecution: true });
   await system.close();
   const restored = createGrokBotSystem({
-    dataDir, agentStoreBackend: 'file', desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
   });
   const report = await restored.initialize();
   assert.deepEqual(report.restoredAgents, ['agent-system']);
