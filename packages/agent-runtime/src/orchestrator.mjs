@@ -196,6 +196,13 @@ export function createAgentOrchestrator(options = {}) {
       let result = null;
       let failure = null;
       try {
+        await emitParent(coordinatorAgentId, parentTaskId, {
+          type: 'delegation.worker.started',
+          role: input.role,
+          workerAgentId,
+          workerTaskId,
+          attempt: index + 1
+        });
         result = await runTurn({
           agentId: workerAgentId, taskId: workerTaskId, input: input.task,
           signal: controller.signal,
