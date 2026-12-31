@@ -608,10 +608,13 @@ export async function createDesktopManager(options = {}) {
         }
         if (body.operation === 'start') {
           let clientAborted = false;
-          request.once('aborted', () => {
+          const cancelIfDisconnected = () => {
+            if (clientAborted || response.writableEnded) return;
             clientAborted = true;
             void dockerTerminal(desktop.container, { operation: 'cancel', commandId: body.commandId }, 5000).catch(() => {});
-          });
+          };
+          request.once('aborted', cancelIfDisconnected);
+          response.once('close', cancelIfDisconnected);
           const result = await dockerTerminal(desktop.container, payload, 15000);
           if (clientAborted || response.destroyed) return;
           return sendJson(response, 200, result);
