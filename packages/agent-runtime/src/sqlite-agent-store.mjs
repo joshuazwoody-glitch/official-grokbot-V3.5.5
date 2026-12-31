@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, readFile, readdir } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { AgentStoreError } from './agent-store.mjs';
 import { createSqliteDatabase, migrationChecksum } from './sqlite-database.mjs';
@@ -211,11 +211,18 @@ export function createSqliteAgentStore(options = {}) {
 
   async function listLegacySources() {
     const sources = [];
-    async function addDirectory(relativeDir, accept) {
+    async function readLegacyDirectory(relativeDir) {
       const directory = path.join(root, relativeDir);
-      let entries;
-      try { entries = await readdir(directory, { withFileTypes: true }); }
-      catch (error) { if (error?.code === 'ENOENT') return; throw error; }
+      let info;
+      try { info = await lstat(directory); }
+      catch (error) { if (error?.code === 'ENOENT') return []; throw error; }
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw new AgentStoreError('LEGACY_UNSAFE_PATH', 'Legacy directory must be a real directory: ' + relativeDir);
+      }
+      return readdir(directory, { withFileTypes: true });
+    }
+    async function addDirectory(relativeDir, accept) {
+      const entries = await readLegacyDirectory(relativeDir);
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (entry.isSymbolicLink()) throw new AgentStoreError('LEGACY_UNSAFE_PATH', 'Symbolic links are not imported: ' + path.join(relativeDir, entry.name));
@@ -233,11 +240,9 @@ export function createSqliteAgentStore(options = {}) {
       assertId(serverId, MCP_SERVER_ID, 'legacy MCP server ID');
       return { type: 'mcp-config', key: serverId, relative: dir + '/' + name, absolute: path.join(root, dir, name) };
     });
-    const tasksDirectory = path.join(root, 'tasks');
-    let agents = [];
-    try { agents = await readdir(tasksDirectory, { withFileTypes: true }); }
-    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    const agents = await readLegacyDirectory('tasks');
     agents.sort((a, b) => a.name.localeCompare(b.name));
+    const tasksDirectory = path.join(root, 'tasks');
     for (const agent of agents) {
       if (agent.isSymbolicLink()) throw new AgentStoreError('LEGACY_UNSAFE_PATH', 'Symbolic-link task directory is not imported');
       if (!agent.isDirectory()) continue;

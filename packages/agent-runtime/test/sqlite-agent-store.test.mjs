@@ -246,3 +246,30 @@ test('cross-process SQLite writers preserve every concurrent history append', as
     assert.equal(history.filter((item) => item.content.startsWith(prefix + '-')).length, 20);
   }
 });
+
+test('rejects a symlinked legacy directory without importing files outside the store root', async (t) => {
+  const parentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-symlink-'));
+  const root = path.join(parentDir, 'store');
+  const outside = path.join(parentDir, 'outside');
+  await fs.mkdir(root, { recursive: true });
+  await fs.mkdir(outside, { recursive: true });
+  const sourcePath = path.join(outside, 'agent-a.config.json');
+  const sourceBytes = Buffer.from(JSON.stringify({
+    agentId: 'agent-a', config: { name: 'outside data' }, updatedAt: '2026-12-31T00:00:00.000Z'
+  }));
+  await fs.writeFile(sourcePath, sourceBytes);
+  try {
+    await fs.symlink(outside, path.join(root, 'agents'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    await fs.rm(parentDir, { recursive: true, force: true });
+    if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error?.code)) {
+      t.skip('symlink creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  const store = createSqliteAgentStore({ dataDir: root });
+  t.after(async () => { await store.close(); await fs.rm(parentDir, { recursive: true, force: true }); });
+  await assert.rejects(() => store.initialize(), { code: 'LEGACY_UNSAFE_PATH' });
+  assert.deepEqual(await fs.readFile(sourcePath), sourceBytes);
+});
