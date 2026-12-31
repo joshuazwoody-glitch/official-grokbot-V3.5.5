@@ -594,12 +594,12 @@ export async function createDesktopManager(options = {}) {
               !body.command.trim() || Buffer.byteLength(body.command, 'utf8') > 8192 ||
               (body.cwd !== undefined && (typeof body.cwd !== 'string' || body.cwd.length > 1024)) ||
               (body.timeoutMs !== undefined && (!Number.isInteger(body.timeoutMs) || body.timeoutMs < 1000 || body.timeoutMs > 120000)) ||
-              (body.maxOutputBytes !== undefined && (!Number.isInteger(body.maxOutputBytes) || body.maxOutputBytes < 1024 || body.maxOutputBytes > 131072))) {
+              (body.maxOutputBytes !== undefined && (!Number.isInteger(body.maxOutputBytes) || body.maxOutputBytes < 1024 || body.maxOutputBytes > 65536))) {
             throw new HttpError(400, 'Terminal start requires a command (max 8192 bytes), a UUID, and bounded optional cwd/timeout/output values');
           }
           payload = { operation: 'start', commandId: body.commandId, command: body.command,
             cwd: body.cwd ?? '.', timeoutMs: body.timeoutMs ?? 60000,
-            maxOutputBytes: body.maxOutputBytes ?? 131072 };
+            maxOutputBytes: body.maxOutputBytes ?? 65536 };
         } else {
           if (Object.keys(body).some((key) => !['operation', 'commandId'].includes(key)) ||
               !validCommandId(body.commandId)) {
