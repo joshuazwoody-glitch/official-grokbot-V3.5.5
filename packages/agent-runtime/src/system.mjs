@@ -334,18 +334,23 @@ export function createGrokBotSystem(options = {}) {
       const failures = [];
       for (const { agentId, config } of await agentStore.listAgents()) {
         try {
-          desktopAdapter.assignAgent(agentId, { allowDesktopControl: config.allowDesktopControl === true });
+          // Re-validate persisted role and capability flags before assigning
+          // any tools. Startup must never trust a modified config file.
+          const role = config.role ?? 'custom';
+          const capabilities = resolveRoleCapabilities(role, config, config);
+          desktopAdapter.assignAgent(agentId, { allowDesktopControl: capabilities.allowDesktopControl });
           await browserAdapter.assignAgent(agentId, {
-            allowBrowserControl: config.allowBrowserControl === true,
-            allowBrowserNavigation: config.allowBrowserNavigation === true
+            allowBrowserControl: capabilities.allowBrowserControl,
+            allowBrowserNavigation: capabilities.allowBrowserNavigation
           });
           filesystemAdapter.assignAgent(agentId, {
-            allowFilesystemAccess: config.allowFilesystemAccess === true,
-            allowFilesystemWrite: config.allowFilesystemWrite === true
+            allowFilesystemAccess: capabilities.allowFilesystemAccess,
+            allowFilesystemWrite: capabilities.allowFilesystemWrite
           });
-          terminalAdapter.assignAgent(agentId, { allowTerminalExecution: config.allowTerminalExecution === true });
-          orchestratorAdapter.assignAgent(agentId, { role: config.role ?? 'custom', allowDelegation: config.allowDelegation === true });
-          const role = config.role ?? 'custom';
+          terminalAdapter.assignAgent(agentId, { allowTerminalExecution: capabilities.allowTerminalExecution });
+          orchestratorAdapter.assignAgent(agentId, {
+            role, allowDelegation: capabilities.allowDelegation
+          });
           for (const assignment of config.toolAssignments ?? []) {
             if (!assignment || typeof assignment.toolId !== 'string' ||
                 !Array.isArray(assignment.scopes ?? []) ||

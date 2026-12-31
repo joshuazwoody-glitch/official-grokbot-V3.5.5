@@ -734,10 +734,11 @@ test('startup rejects persisted specialist tool grants that exceed the assigned 
   await first.registerAgent('agent-researcher', { role: 'researcher' });
   await first.close();
 
-  const store = createFileAgentStore({ dataDir });
+  const store = createFileAgentStore({ dataDir: path.join(dataDir, 'agents') });
   const config = await store.getAgentConfig('agent-researcher');
   await store.saveAgentConfig('agent-researcher', {
     ...config,
+    allowTerminalExecution: true,
     toolAssignments: [{
       toolId: 'terminal.start',
       scopes: ['terminal:execute'],
