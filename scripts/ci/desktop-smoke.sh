@@ -252,7 +252,7 @@ echo "Terminal timeout enforcement passed."
 # Output is capped and the command is terminated when it exceeds its budget.
 LIMIT_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 docker exec -i "$CONTAINER" /usr/local/bin/grokbot-terminal <<JSON
-{"operation":"start","commandId":"$LIMIT_ID","command":"python3 -c \\\"print('X' * 8192)\\\"","timeoutMs":10000,"maxOutputBytes":1024}
+{"operation":"start","commandId":"$LIMIT_ID","command":"yes X | head -c 8192","timeoutMs":10000,"maxOutputBytes":1024}
 JSON
 LIMIT_RESULT=""
 for _ in $(seq 1 30); do
