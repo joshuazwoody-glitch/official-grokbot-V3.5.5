@@ -4,6 +4,7 @@ import json
 import os
 import re
 import resource
+import shutil
 import selectors
 import signal
 import subprocess
@@ -19,6 +20,7 @@ MAX_COMMAND = 8192
 MAX_TIMEOUT_MS = 120000
 MAX_OUTPUT = 128 * 1024
 MAX_ACTIVE = 3
+MAX_HISTORY = 50
 TERMINATION_GRACE = 1.5
 
 
@@ -113,17 +115,37 @@ def start(req):
     cwd = validate_cwd(req.get("cwd", "."))
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     active = 0
+    finished = []
     for item in STATE.iterdir():
         if not item.is_dir() or not JOB_ID.fullmatch(item.name):
             continue
         try:
             state = load_json(item / "status.json")
-            if state.get("status") in ("queued", "running"):
+            state_name = state.get("status")
+            if state_name == "running":
+                pid = state.get("processPid")
+                if not isinstance(pid, int) or proc_start_ticks(pid) != state.get("processStartTicks"):
+                    state.update(status="interrupted", finishedAt=time.time(),
+                                 processPid=None, processStartTicks=None)
+                    atomic_json(item / "status.json", state)
+                    state_name = "interrupted"
+            elif state_name == "queued" and time.time() - float(state.get("createdAt", 0)) > 120:
+                state.update(status="interrupted", finishedAt=time.time())
+                atomic_json(item / "status.json", state)
+                state_name = "interrupted"
+            if state_name in ("queued", "running"):
                 active += 1
+            else:
+                finished.append((item.stat().st_mtime, item))
         except Exception:
             continue
     if active >= MAX_ACTIVE:
         fail("This desktop already has the maximum of 3 concurrent terminal jobs")
+    # Keep recent command output for inspection without allowing unbounded
+    # command-history growth in the persistent home volume.
+    finished.sort(key=lambda pair: pair[0])
+    for _, old_directory in finished[:max(0, len(finished) - (MAX_HISTORY - 1))]:
+        shutil.rmtree(old_directory, ignore_errors=True)
     command_id = req.get("commandId")
     directory = job_dir(command_id)
     if directory.exists():
@@ -278,6 +300,9 @@ def poll(command_id):
             status.update(status="interrupted", finishedAt=time.time(),
                           processPid=None, processStartTicks=None)
             atomic_json(directory / "status.json", status)
+    elif status.get("status") == "queued" and time.time() - float(status.get("createdAt", 0)) > 120:
+        status.update(status="interrupted", finishedAt=time.time())
+        atomic_json(directory / "status.json", status)
     def read_bounded(filename):
         try:
             with open(directory / filename, "rb") as stream:
