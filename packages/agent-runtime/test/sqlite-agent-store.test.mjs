@@ -73,7 +73,8 @@ test('SQLite store initializes an empty database and survives close/reopen', asy
 
 test('imports all legacy JSON record types without modifying source files', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-import-'));
-  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  let store;
+  t.after(async () => { await store?.close(); await fs.rm(dir, { recursive: true, force: true }); });
   const legacy = createFileAgentStore({ dataDir: dir });
   await legacy.saveAgentConfig('agent-a', { name: 'Legacy Agent' });
   await legacy.appendHistory('agent-a', [{ role: 'user', content: 'legacy conversation' }]);
@@ -90,8 +91,7 @@ test('imports all legacy JSON record types without modifying source files', asyn
   ];
   const before = new Map();
   for (const file of files) before.set(file, await fs.readFile(path.join(dir, file)));
-  const store = createSqliteAgentStore({ dataDir: dir });
-  t.after(() => store.close());
+  store = createSqliteAgentStore({ dataDir: dir });
   const report = await store.initialize();
   assert.deepEqual(report, { databasePath: path.join(dir, 'agent-store.sqlite'), imported: 4, skipped: 0, conflicts: 0 });
   assert.equal((await store.getAgentConfig('agent-a')).name, 'Legacy Agent');
@@ -106,7 +106,8 @@ test('imports all legacy JSON record types without modifying source files', asyn
 
 test('resumes a partially completed legacy import after an interrupted run', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-resume-'));
-  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  let store;
+  t.after(async () => { await store?.close(); await fs.rm(dir, { recursive: true, force: true }); });
   await fs.mkdir(path.join(dir, 'agents'), { recursive: true });
   await fs.mkdir(path.join(dir, 'tasks', 'agent-a'), { recursive: true });
   await fs.writeFile(path.join(dir, 'agents', 'agent-a.config.json'), JSON.stringify({
@@ -117,7 +118,7 @@ test('resumes a partially completed legacy import after an interrupted run', asy
   }));
   const taskPath = path.join(dir, 'tasks', 'agent-a', 'task-a.json');
   await fs.writeFile(taskPath, '{broken');
-  const store = createSqliteAgentStore({ dataDir: dir });
+  store = createSqliteAgentStore({ dataDir: dir });
   await assert.rejects(() => store.initialize(), { code: 'LEGACY_INVALID_JSON' });
   await fs.writeFile(taskPath, JSON.stringify({
     agentId: 'agent-a', taskId: 'task-a', input: 'resumed', status: 'completed',
@@ -128,21 +129,20 @@ test('resumes a partially completed legacy import after an interrupted run', asy
   assert.deepEqual(resumed, { databasePath: path.join(dir, 'agent-store.sqlite'), imported: 1, skipped: 2, conflicts: 0 });
   assert.equal((await store.getAgentConfig('agent-a')).name, 'A');
   assert.equal((await store.getTask('agent-a', 'task-a')).input, 'resumed');
-  await store.close();
 });
 
 test('repeated initialization and restart do not duplicate legacy imports', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-repeat-'));
-  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  let store;
+  t.after(async () => { await store?.close(); await fs.rm(dir, { recursive: true, force: true }); });
   const legacy = createFileAgentStore({ dataDir: dir });
   await legacy.saveAgentConfig('agent-a', { name: 'A' });
-  let store = createSqliteAgentStore({ dataDir: dir });
+  store = createSqliteAgentStore({ dataDir: dir });
   const first = await store.initialize();
   assert.equal(first.imported, 1);
   assert.deepEqual(await store.initialize(), first);
   await store.close();
   store = createSqliteAgentStore({ dataDir: dir });
-  t.after(() => store.close());
   const restarted = await store.initialize();
   assert.equal(restarted.imported, 0);
   assert.equal(restarted.skipped, 1);
@@ -151,17 +151,17 @@ test('repeated initialization and restart do not duplicate legacy imports', asyn
 
 test('changed legacy source is preserved as a conflict and never overwrites SQLite data', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-conflict-'));
-  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  let store, db;
+  t.after(async () => { await db?.close(); await store?.close(); await fs.rm(dir, { recursive: true, force: true }); });
   const legacy = createFileAgentStore({ dataDir: dir });
   await legacy.saveAgentConfig('agent-a', { name: 'Original' });
-  let store = createSqliteAgentStore({ dataDir: dir });
+  store = createSqliteAgentStore({ dataDir: dir });
   await store.initialize();
   await store.close();
   await legacy.saveAgentConfig('agent-a', { name: 'Changed legacy file' });
   store = createSqliteAgentStore({ dataDir: dir });
   await assert.rejects(() => store.initialize(), { code: 'LEGACY_IMPORT_CONFLICT' });
-  const db = await createSqliteDatabase({ filename: path.join(dir, 'agent-store.sqlite') });
-  t.after(() => db.close());
+  db = await createSqliteDatabase({ filename: path.join(dir, 'agent-store.sqlite') });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM legacy_import_conflicts').get().count, 1);
   const stored = db.prepare('SELECT config_json FROM agent_configs WHERE agent_id = ?').get('agent-a');
   assert.deepEqual(JSON.parse(stored.config_json), { name: 'Original' });
@@ -171,10 +171,9 @@ test('changed legacy source is preserved as a conflict and never overwrites SQLi
 
 test('concurrent writes through independent SQLite store connections do not lose updates', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-concurrent-'));
-  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
   const first = createSqliteAgentStore({ dataDir: dir });
   const second = createSqliteAgentStore({ dataDir: dir });
-  t.after(async () => { await first.close(); await second.close(); });
+  t.after(async () => { await first.close(); await second.close(); await fs.rm(dir, { recursive: true, force: true }); });
   await Promise.all([first.initialize(), second.initialize()]);
   await Promise.all(Array.from({ length: 50 }, (_, i) =>
     (i % 2 ? first : second).appendHistory('agent-a', [{ role: 'user', content: 'message-' + i }])
