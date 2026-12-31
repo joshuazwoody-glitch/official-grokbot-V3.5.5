@@ -231,13 +231,47 @@ export function createFileAgentStore(options = {}) {
     await ensure();
     const dir = path.dirname(target);
     await mkdir(dir, { recursive: true, mode: 0o700 });
+    assertId(task.agentId, AGENT_ID, 'agent ID');
+    assertId(task.taskId, TASK_ID, 'task ID');
+    const startedAt = task.startedAt ?? new Date().toISOString();
+    let parentTask = null;
+    if (task.parentTask !== undefined && task.parentTask !== null) {
+      assertId(task.parentTask.agentId, AGENT_ID, 'parent agent ID');
+      assertId(task.parentTask.taskId, TASK_ID, 'parent task ID');
+      parentTask = { agentId: task.parentTask.agentId, taskId: task.parentTask.taskId };
+    }
+    const dependencies = task.dependencies ?? [];
+    if (!Array.isArray(dependencies) || dependencies.length > 8) {
+      throw new AgentStoreError('INVALID_DEPENDENCIES', 'Tasks may have no more than eight dependencies');
+    }
+    const seenDependencies = new Set();
+    const safeDependencies = dependencies.map((entry) => {
+      assertId(entry?.agentId, AGENT_ID, 'dependency agent ID');
+      assertId(entry?.taskId, TASK_ID, 'dependency task ID');
+      const key = entry.agentId + ':' + entry.taskId;
+      if (seenDependencies.has(key)) throw new AgentStoreError('INVALID_DEPENDENCIES', 'A task dependency cannot be repeated');
+      seenDependencies.add(key);
+      return { agentId: entry.agentId, taskId: entry.taskId };
+    });
+    const attempt = task.attempt ?? 1;
+    const maxAttempts = task.maxAttempts ?? 1;
+    if (!Number.isInteger(attempt) || attempt < 1 || attempt > 2 ||
+        !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 2 || attempt > maxAttempts) {
+      throw new AgentStoreError('INVALID_ATTEMPT', 'Task attempts must be bounded to 1-2');
+    }
     const record = {
       agentId: task.agentId,
       taskId: task.taskId,
       input: String(task.input ?? '').slice(0, 20_000),
       status: task.status ?? 'running',
       toolCalls: 0,
-      startedAt: task.startedAt ?? new Date().toISOString(),
+      startedAt,
+      heartbeatAt: task.heartbeatAt ?? startedAt,
+      assignedRole: typeof task.assignedRole === 'string' ? task.assignedRole : null,
+      parentTask,
+      dependencies: safeDependencies,
+      attempt,
+      maxAttempts,
       events: []
     };
     try {
@@ -256,10 +290,13 @@ export function createFileAgentStore(options = {}) {
     return serialized(target, async () => {
       const record = await readJson(target);
       if (!record) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
-      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt']) {
+      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt']) {
         if (Object.hasOwn(patch, key)) record[key] = patch[key];
       }
-      if (patch.event) record.events.push(redactSecrets(patch.event));
+      if (patch.event) {
+        record.events.push(redactSecrets(patch.event));
+        if (record.events.length > 200) record.events = record.events.slice(-200);
+      }
       record.updatedAt = new Date().toISOString();
       await atomicWrite(target, record);
       return record;
@@ -283,5 +320,22 @@ export function createFileAgentStore(options = {}) {
     return rows.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
   }
 
-  return { root, saveAgentConfig, getAgentConfig, listAgents, saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig, loadHistory, appendHistory, createTask, updateTask, getTask, listTasks };
+  async function listAllTasks(options = {}) {
+    const limit = options.limit ?? 200;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      throw new AgentStoreError('INVALID_LIMIT', 'Task listing limit must be from 1 to 1000');
+    }
+    await ensure();
+    let agents = [];
+    try { agents = await readdir(tasksDir, { withFileTypes: true }); }
+    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    const rows = [];
+    for (const entry of agents) {
+      if (!entry.isDirectory() || !AGENT_ID.test(entry.name)) continue;
+      rows.push(...await listTasks(entry.name));
+    }
+    return rows.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, limit);
+  }
+
+  return { root, saveAgentConfig, getAgentConfig, listAgents, saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig, loadHistory, appendHistory, createTask, updateTask, getTask, listTasks, listAllTasks };
 }

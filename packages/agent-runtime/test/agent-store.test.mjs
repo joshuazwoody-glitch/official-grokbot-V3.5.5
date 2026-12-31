@@ -130,3 +130,50 @@ test('persists assigned tool IDs and permission scopes in agent config', async (
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+
+test('persists bounded task graph metadata, heartbeats, event history and global task listings', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-agent-task-graph-'));
+  try {
+    const store = createFileAgentStore({ dataDir: dir });
+    const startedAt = new Date().toISOString();
+    await store.createTask({
+      agentId: 'coordinator', taskId: 'parent-task', input: 'Coordinate implementation',
+      status: 'running', assignedRole: 'coordinator', startedAt
+    });
+    await store.createTask({
+      agentId: 'developer', taskId: 'child-task', input: 'Implement parser',
+      status: 'running', assignedRole: 'developer',
+      parentTask: { agentId: 'coordinator', taskId: 'parent-task' },
+      dependencies: [{ agentId: 'researcher', taskId: 'research-task' }],
+      attempt: 2, maxAttempts: 2
+    });
+    const heartbeatAt = new Date(Date.now() + 1000).toISOString();
+    await store.updateTask('developer', 'child-task', {
+      heartbeatAt,
+      event: { type: 'delegation.started', workerAgentId: 'developer' }
+    });
+    const restored = createFileAgentStore({ dataDir: dir });
+    const child = await restored.getTask('developer', 'child-task');
+    assert.deepEqual(child.parentTask, { agentId: 'coordinator', taskId: 'parent-task' });
+    assert.deepEqual(child.dependencies, [{ agentId: 'researcher', taskId: 'research-task' }]);
+    assert.equal(child.assignedRole, 'developer');
+    assert.equal(child.attempt, 2);
+    assert.equal(child.maxAttempts, 2);
+    assert.equal(child.heartbeatAt, heartbeatAt);
+    assert.equal(child.events[0].type, 'delegation.started');
+    const all = await restored.listAllTasks({ limit: 10 });
+    assert.deepEqual(new Set(all.map((task) => task.agentId + ':' + task.taskId)),
+      new Set(['coordinator:parent-task', 'developer:child-task']));
+    await assert.rejects(() => restored.listAllTasks({ limit: 1001 }), { code: 'INVALID_LIMIT' });
+    await assert.rejects(() => restored.createTask({
+      agentId: 'developer', taskId: 'bad-task', input: 'Bad graph',
+      dependencies: [
+        { agentId: 'researcher', taskId: 'same-task' },
+        { agentId: 'researcher', taskId: 'same-task' }
+      ]
+    }), { code: 'INVALID_DEPENDENCIES' });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

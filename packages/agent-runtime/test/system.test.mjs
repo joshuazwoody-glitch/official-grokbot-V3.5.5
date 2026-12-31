@@ -573,3 +573,146 @@ test('terminal execution is opt-in, revocable and restored from persistent agent
   );
   await restored.close();
 });
+
+
+test('specialist roles receive distinct capabilities, role instructions and restored coordinator delegation', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-roles-'));
+  const desktop = await fakeDesktopManager(t);
+  const prompts = [];
+  const model = {
+    respond: async (request) => {
+      prompts.push(request.instructions);
+      return {
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'role-aware response' }] }]
+      };
+    }
+  };
+  const first = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN,
+    model, systemPrompt: 'Project-wide safety instructions.'
+  });
+  t.after(async () => {
+    await first.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  const coordinator = await first.registerAgent('agent-quinn', { role: 'coordinator', name: 'Quinn' });
+  const developer = await first.registerAgent('agent-developer', { role: 'developer' });
+  const researcher = await first.registerAgent('agent-researcher', { role: 'researcher' });
+  const planner = await first.registerAgent('agent-planner', { role: 'planner' });
+
+  const coordinatorIds = coordinator.discoveredTools.map((tool) => tool.id);
+  assert.ok(coordinatorIds.includes('agent.delegate'));
+  assert.ok(!coordinatorIds.some((id) => id.startsWith('terminal.')));
+  assert.ok(!coordinatorIds.some((id) => id.startsWith('filesystem.')));
+
+  const developerIds = developer.discoveredTools.map((tool) => tool.id);
+  assert.ok(developerIds.includes('terminal.start'));
+  assert.ok(developerIds.includes('filesystem.write'));
+  assert.ok(!developerIds.includes('agent.delegate'));
+  assert.ok(!developerIds.includes('browser.navigate'));
+
+  const researcherIds = researcher.discoveredTools.map((tool) => tool.id);
+  assert.ok(researcherIds.includes('browser.navigate'));
+  assert.ok(researcherIds.includes('filesystem.read'));
+  assert.ok(!researcherIds.includes('terminal.start'));
+  assert.ok(!researcherIds.includes('filesystem.write'));
+  assert.ok(!researcherIds.includes('browser.click'));
+
+  const plannerIds = planner.discoveredTools.map((tool) => tool.id);
+  assert.ok(!plannerIds.some((id) => id.startsWith('terminal.')));
+  assert.ok(!plannerIds.some((id) => id.startsWith('filesystem.')));
+  assert.ok(!plannerIds.includes('agent.delegate'));
+  assert.ok(!plannerIds.includes('browser.navigate'));
+
+  const turn = await first.runTurn({
+    agentId: 'agent-researcher', taskId: 'role-prompt-task', input: 'Research the assigned topic.'
+  });
+  assert.equal(turn.status, 'completed');
+  assert.ok(prompts.some((prompt) =>
+    prompt.includes('Project-wide safety instructions.') &&
+    prompt.includes('research specialist') &&
+    prompt.includes('administrator-allowlisted public websites')
+  ));
+
+  await first.close();
+  const restored = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
+  });
+  const report = await restored.initialize();
+  assert.deepEqual(report.restoredAgents.slice().sort(), [
+    'agent-developer', 'agent-planner', 'agent-quinn', 'agent-researcher'
+  ]);
+  assert.ok(restored.discoverTools('agent-quinn').some((tool) => tool.id === 'agent.delegate'));
+  assert.ok(restored.discoverTools('agent-researcher').some((tool) => tool.id === 'browser.navigate'));
+  await restored.close();
+});
+
+
+test('coordinator tool call runs a real specialist turn through the shared runtime and durable task graph', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-delegation-'));
+  const desktop = await fakeDesktopManager(t);
+  const calls = [];
+  const model = {
+    respond: async (request) => {
+      calls.push(request.agentId);
+      if (request.agentId === 'agent-quinn' && calls.filter((id) => id === 'agent-quinn').length === 1) {
+        const delegateTool = request.tools.find((tool) => tool.name.includes('agent_delegate'));
+        assert.ok(delegateTool, 'coordinator must receive the delegation tool');
+        return {
+          output: [{
+            type: 'function_call', call_id: 'delegate-1', name: delegateTool.name,
+            arguments: JSON.stringify({
+              role: 'developer', targetAgentId: 'agent-developer',
+              task: 'Implement a small pure JavaScript parser and run its tests.'
+            })
+          }]
+        };
+      }
+      if (request.agentId === 'agent-developer') {
+        assert.ok(request.instructions.includes('software developer'));
+        assert.ok(request.tools.some((tool) => tool.name.includes('terminal_start')));
+        return {
+          output: [{
+            type: 'message', role: 'assistant',
+            content: [{ type: 'output_text', text: 'Parser implemented and tests passed.' }]
+          }]
+        };
+      }
+      return {
+        output: [{
+          type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Specialist work completed and verified.' }]
+        }]
+      };
+    }
+  };
+  const system = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN, model
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  await system.registerAgent('agent-quinn', { role: 'coordinator', name: 'Quinn' });
+  await system.registerAgent('agent-developer', { role: 'developer', name: 'Developer' });
+  const result = await system.runTurn({
+    agentId: 'agent-quinn', taskId: 'coordinator-root-task',
+    input: 'Implement the parser using a developer specialist.'
+  });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'Specialist work completed and verified.');
+  assert.deepEqual(calls, ['agent-quinn', 'agent-developer', 'agent-quinn']);
+
+  const parent = await system.getTask('agent-quinn', 'coordinator-root-task');
+  assert.equal(parent.status, 'completed');
+  const completed = parent.events.find((event) => event.type === 'delegation.completed');
+  assert.ok(completed);
+  assert.equal(completed.role, 'developer');
+  const child = await system.getTask('agent-developer', completed.workerTaskId);
+  assert.equal(child.status, 'completed');
+  assert.deepEqual(child.parentTask, { agentId: 'agent-quinn', taskId: 'coordinator-root-task' });
+  assert.equal(child.assignedRole, 'developer');
+  assert.ok(!system.discoverTools('agent-developer').some((tool) => tool.id === 'agent.delegate'));
+});

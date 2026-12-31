@@ -543,6 +543,11 @@ export function createPlaywrightBrowserAdapter(options = {}) {
             maxPermissionLevel: 'sensitive-operation'
           }));
         }
+      } else if (options.allowBrowserNavigation === true) {
+        assigned.push(registry.assignAgentTool(agentId, 'browser.navigate', {
+          scopes: ['browser:control'],
+          maxPermissionLevel: 'external-communication'
+        }));
       }
       return assigned;
     });

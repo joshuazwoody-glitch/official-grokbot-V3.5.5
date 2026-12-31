@@ -26,6 +26,14 @@ function fakeSystem() {
     removeMcpServer: async (serverId) => serverId === 'records-server',
     runTurn: async (request) => ({ ok: true, status: 'completed', output: 'done', ...request }),
     listTasks: async () => [],
+    listAllTasks: async ({ limit } = {}) => [{ agentId: 'agent-a', taskId: 'task-a', status: 'completed' }].slice(0, limit ?? 200),
+    listAgentRoles: () => [{ id: 'coordinator' }, { id: 'developer' }, { id: 'researcher' }],
+    reconcileStalledTasks: async () => ({ stalled: [{ agentId: 'agent-a', taskId: 'stale-task' }] }),
+    delegateTask: async (agentId, input) => ({
+      ok: true, status: 'completed', parentAgentId: agentId, workerAgentId: input.targetAgentId,
+      workerTaskId: 'child-task-1', role: input.role, output: 'specialist result'
+    }),
+    cancelDelegation: (agentId, taskId) => agentId === 'quinn' && taskId === 'child-task-1',
     getTask: async () => null,
     listToolResults: async () => [],
     getToolResult: async () => null,
@@ -179,4 +187,56 @@ test('MCP reconnect and removal routes call system lifecycle methods', async (t)
     method: 'DELETE', headers
   });
   assert.equal(removed.status, 200);
+});
+
+
+test('role and global task endpoints expose bounded orchestration status behind authentication', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN };
+  assert.equal((await fetch(baseUrl + '/roles')).status, 401);
+  const roles = await fetch(baseUrl + '/roles', { headers });
+  assert.equal(roles.status, 200);
+  assert.deepEqual((await roles.json()).roles.map((role) => role.id), ['coordinator', 'developer', 'researcher']);
+
+  const tasks = await fetch(baseUrl + '/tasks?limit=10', { headers });
+  assert.equal(tasks.status, 200);
+  assert.equal((await tasks.json()).tasks[0].taskId, 'task-a');
+  assert.equal((await fetch(baseUrl + '/tasks?limit=1001', { headers })).status, 400);
+
+  const reconciled = await fetch(baseUrl + '/tasks/reconcile-stalled', { method: 'POST', headers });
+  assert.equal(reconciled.status, 200);
+  assert.equal((await reconciled.json()).result.stalled[0].taskId, 'stale-task');
+});
+
+test('runtime host delegates and cancels tasks through coordinator-scoped system methods', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const delegated = await fetch(baseUrl + '/agents/quinn/delegations', {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      role: 'developer', targetAgentId: 'developer-a', task: 'Implement and test a parser'
+    })
+  });
+  assert.equal(delegated.status, 200);
+  const result = (await delegated.json()).result;
+  assert.equal(result.workerAgentId, 'developer-a');
+  assert.equal(result.workerTaskId, 'child-task-1');
+
+  const invalid = await fetch(baseUrl + '/agents/quinn/delegations', {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      role: 'developer', targetAgentId: 'developer-a', task: 'Do work',
+      dockerArgs: ['--privileged']
+    })
+  });
+  assert.equal(invalid.status, 400);
+
+  const cancelled = await fetch(baseUrl + '/agents/quinn/delegations/child-task-1/cancel', {
+    method: 'POST', headers
+  });
+  assert.equal(cancelled.status, 200);
+  const wrongOwner = await fetch(baseUrl + '/agents/another/delegations/child-task-1/cancel', {
+    method: 'POST', headers
+  });
+  assert.equal(wrongOwner.status, 404);
 });

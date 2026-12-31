@@ -11,6 +11,8 @@ import { createAgentRuntime } from './runtime.mjs';
 import { createFileAgentStore } from './agent-store.mjs';
 import { createResponsesApiModel } from './responses-model.mjs';
 import { createApprovalBroker } from './approval-broker.mjs';
+import { createAgentOrchestrator } from './orchestrator.mjs';
+import { getAgentRole, resolveRoleCapabilities, assertRoleToolAllowed, AGENT_ROLES } from './agent-roles.mjs';
 
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 
@@ -103,6 +105,7 @@ export function createGrokBotSystem(options = {}) {
     });
   }
 
+  const baseSystemPrompt = options.systemPrompt ?? '';
   const runtime = createAgentRuntime({
     registry,
     model: model ?? {
@@ -111,10 +114,20 @@ export function createGrokBotSystem(options = {}) {
       }
     },
     store: agentStore,
-    systemPrompt: options.systemPrompt ?? '',
+    systemPrompt: ({ request }) => {
+      const rolePrompt = getAgentRole(request.agentConfig?.role ?? 'custom').systemPrompt;
+      return [baseSystemPrompt, rolePrompt].filter(Boolean).join('\n\n');
+    },
     maxSteps: options.maxSteps,
     maxToolCalls: options.maxToolCalls,
     onEvent: options.onRuntimeEvent
+  });
+
+  const orchestratorAdapter = createAgentOrchestrator({
+    registry,
+    store: agentStore,
+    getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
+    runTurn: (request) => runTurn(request)
   });
 
   async function registerAgent(agentId, config = {}) {
@@ -123,6 +136,8 @@ export function createGrokBotSystem(options = {}) {
       throw new TypeError('Agent configuration must be an object');
     }
     const previousConfig = await agentStore.getAgentConfig(agentId);
+    const role = config.role ?? previousConfig?.role ?? 'custom';
+    const capabilities = resolveRoleCapabilities(role, config, previousConfig);
     const toolAssignments = config.toolAssignments ?? previousConfig?.toolAssignments ?? [];
     if (!Array.isArray(toolAssignments)) throw new TypeError('toolAssignments must be an array');
     for (const assignment of toolAssignments) {
@@ -131,15 +146,13 @@ export function createGrokBotSystem(options = {}) {
           (assignment.scopes ?? []).some((scope) => typeof scope !== 'string')) {
         throw new TypeError('Each tool assignment requires toolId and a string scopes array');
       }
+      assertRoleToolAllowed(role, assignment.toolId);
     }
     const safeConfig = await agentStore.saveAgentConfig(agentId, {
       name: config.name ?? previousConfig?.name ?? agentId,
+      role,
       model: config.model ?? previousConfig?.model ?? options.modelName ?? null,
-      allowDesktopControl: config.allowDesktopControl ?? previousConfig?.allowDesktopControl ?? false,
-      allowBrowserControl: config.allowBrowserControl ?? previousConfig?.allowBrowserControl ?? false,
-      allowFilesystemAccess: config.allowFilesystemAccess ?? previousConfig?.allowFilesystemAccess ?? false,
-      allowFilesystemWrite: config.allowFilesystemWrite ?? previousConfig?.allowFilesystemWrite ?? false,
-      allowTerminalExecution: config.allowTerminalExecution ?? previousConfig?.allowTerminalExecution ?? false,
+      ...capabilities,
       toolAssignments,
       metadata: config.metadata ?? previousConfig?.metadata ?? {}
     });
@@ -156,20 +169,27 @@ export function createGrokBotSystem(options = {}) {
       }
     }
     if (previousConfig?.allowBrowserControl === true && safeConfig.allowBrowserControl !== true) {
-      for (const toolId of ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll']) {
+      for (const toolId of ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll', 'browser.tab.select', 'browser.tab.new', 'browser.tab.close']) {
         registry.revokeAgentTool(agentId, toolId);
       }
+    }
+    if (previousConfig?.allowBrowserNavigation === true && safeConfig.allowBrowserNavigation !== true) {
+      registry.revokeAgentTool(agentId, 'browser.navigate');
     }
     if (previousConfig?.allowTerminalExecution === true && safeConfig.allowTerminalExecution !== true) {
       for (const id of ['terminal.start', 'terminal.poll', 'terminal.cancel']) {
         registry.revokeAgentTool(agentId, id);
       }
     }
+    if (previousConfig?.allowDelegation === true && safeConfig.allowDelegation !== true) {
+      registry.revokeAgentTool(agentId, 'agent.delegate');
+    }
     const desktopTools = desktopAdapter.assignAgent(agentId, {
       allowDesktopControl: safeConfig.allowDesktopControl
     });
     const browserTools = await browserAdapter.assignAgent(agentId, {
-      allowBrowserControl: safeConfig.allowBrowserControl
+      allowBrowserControl: safeConfig.allowBrowserControl,
+      allowBrowserNavigation: safeConfig.allowBrowserNavigation
     });
     if (previousConfig?.allowFilesystemAccess === true &&
         safeConfig.allowFilesystemAccess !== true && safeConfig.allowFilesystemWrite !== true) {
@@ -189,6 +209,10 @@ export function createGrokBotSystem(options = {}) {
     const terminalTools = terminalAdapter.assignAgent(agentId, {
       allowTerminalExecution: safeConfig.allowTerminalExecution
     });
+    const delegationTools = orchestratorAdapter.assignAgent(agentId, {
+      role: safeConfig.role,
+      allowDelegation: safeConfig.allowDelegation
+    });
     for (const assignment of safeConfig.toolAssignments) {
       registry.assignAgentTool(agentId, assignment.toolId, {
         scopes: assignment.scopes ?? [],
@@ -198,7 +222,7 @@ export function createGrokBotSystem(options = {}) {
     return {
       agentId,
       config: safeConfig,
-      assignedTools: [...desktopTools, ...browserTools, ...filesystemTools, ...terminalTools],
+      assignedTools: [...desktopTools, ...browserTools, ...filesystemTools, ...terminalTools, ...delegationTools],
       discoveredTools: registry.discover(agentId).map((tool) => ({
         id: tool.id, version: tool.version, name: tool.name, permission: tool.permissions.level
       }))
@@ -236,6 +260,10 @@ export function createGrokBotSystem(options = {}) {
         next.scopes.some((scope) => typeof scope !== 'string')) {
       throw new TypeError('Tool assignment requires a toolId and scopes array');
     }
+    assertRoleToolAllowed(config.role ?? 'custom', next.toolId);
+    if (next.toolId === 'agent.delegate' && config.allowDelegation !== true) {
+      throw new Error('Agent delegation is not enabled for this coordinator');
+    }
     const assignments = [...(config.toolAssignments ?? []).filter((item) => item.toolId !== next.toolId), next];
     await agentStore.saveAgentConfig(agentId, { ...config, toolAssignments: assignments });
     return registry.assignAgentTool(agentId, next.toolId, {
@@ -258,7 +286,7 @@ export function createGrokBotSystem(options = {}) {
       for (const id of desktopControlIds) registry.revokeAgentTool(agentId, id);
       return true;
     }
-    const browserControlIds = ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll'];
+    const browserControlIds = ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll', 'browser.tab.select', 'browser.tab.new', 'browser.tab.close'];
     if (browserControlIds.includes(toolId)) {
       await agentStore.saveAgentConfig(agentId, { ...config, allowBrowserControl: false });
       for (const id of browserControlIds) registry.revokeAgentTool(agentId, id);
@@ -276,6 +304,12 @@ export function createGrokBotSystem(options = {}) {
         ...config, allowFilesystemAccess: false, allowFilesystemWrite: false
       });
       for (const id of [...filesystemReadIds, ...filesystemWriteIds]) registry.revokeAgentTool(agentId, id);
+      return true;
+    }
+    if (toolId === 'agent.delegate') {
+      if (config.role !== 'coordinator') throw new Error('Only a coordinator may hold the delegation capability');
+      await agentStore.saveAgentConfig(agentId, { ...config, allowDelegation: false });
+      registry.revokeAgentTool(agentId, 'agent.delegate');
       return true;
     }
     const terminalToolIds = ['terminal.start', 'terminal.poll', 'terminal.cancel'];
@@ -299,12 +333,16 @@ export function createGrokBotSystem(options = {}) {
       for (const { agentId, config } of await agentStore.listAgents()) {
         try {
           desktopAdapter.assignAgent(agentId, { allowDesktopControl: config.allowDesktopControl === true });
-          await browserAdapter.assignAgent(agentId, { allowBrowserControl: config.allowBrowserControl === true });
+          await browserAdapter.assignAgent(agentId, {
+            allowBrowserControl: config.allowBrowserControl === true,
+            allowBrowserNavigation: config.allowBrowserNavigation === true
+          });
           filesystemAdapter.assignAgent(agentId, {
             allowFilesystemAccess: config.allowFilesystemAccess === true,
             allowFilesystemWrite: config.allowFilesystemWrite === true
           });
           terminalAdapter.assignAgent(agentId, { allowTerminalExecution: config.allowTerminalExecution === true });
+          orchestratorAdapter.assignAgent(agentId, { role: config.role ?? 'custom', allowDelegation: config.allowDelegation === true });
           for (const assignment of config.toolAssignments ?? []) {
             registry.assignAgentTool(agentId, assignment.toolId, {
               scopes: assignment.scopes ?? [],
@@ -334,7 +372,8 @@ export function createGrokBotSystem(options = {}) {
           failures.push({ serverId: config.id, stage: 'mcp-restore', error: String(error?.message ?? error).slice(0, 500) });
         }
       }
-      return { restoredAgents, restoredServers, failures };
+      const taskRecovery = await orchestratorAdapter.reconcileStalledTasks();
+      return { restoredAgents, restoredServers, failures, taskRecovery };
     })();
     return initializePromise;
   }
@@ -394,6 +433,16 @@ export function createGrokBotSystem(options = {}) {
     removeMcpServer,
     listAgents: () => agentStore.listAgents(),
     listTasks: (agentId) => agentStore.listTasks(agentId),
+    listAllTasks: (taskOptions) => agentStore.listAllTasks(taskOptions),
+    delegateTask: (coordinatorAgentId, input, delegateOptions) =>
+      orchestratorAdapter.delegateFromUser(coordinatorAgentId, input, delegateOptions),
+    cancelDelegation: (coordinatorAgentId, workerTaskId) =>
+      orchestratorAdapter.cancel(coordinatorAgentId, workerTaskId),
+    reconcileStalledTasks: (reconcileOptions) =>
+      orchestratorAdapter.reconcileStalledTasks(reconcileOptions),
+    listAgentRoles: () => Object.entries(AGENT_ROLES).map(([id, value]) => ({
+      id, description: value.description, capabilities: value.capabilities
+    })),
     getTask: (agentId, taskId) => agentStore.getTask(agentId, taskId),
     getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
     discoverTools: (agentId) => registry.discover(agentId),
@@ -401,6 +450,7 @@ export function createGrokBotSystem(options = {}) {
     browserAdapter,
     filesystemAdapter,
     terminalAdapter,
+    orchestratorAdapter,
     listMcpServers: () => supervisor.listServers(),
     mcpHealth: (serverId, agentId) => supervisor.health(serverId, agentId),
     listApprovals: () => approvalBroker.listPending(),

@@ -128,6 +128,21 @@ export function createRuntimeHost(options = {}) {
       }
       if (!authorized(request, token)) fail(401, 'Bearer token required');
 
+      if (request.method === 'GET' && url.pathname === '/roles') {
+        if (typeof system.listAgentRoles !== 'function') fail(501, 'Agent role profiles are unavailable');
+        return sendJson(response, 200, { roles: system.listAgentRoles() });
+      }
+      if (request.method === 'GET' && url.pathname === '/tasks') {
+        if (typeof system.listAllTasks !== 'function') fail(501, 'Global task listing is unavailable');
+        const requestedLimit = url.searchParams.get('limit');
+        const limit = requestedLimit === null ? 200 : Number(requestedLimit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 1000) fail(400, 'limit must be from 1 to 1000');
+        return sendJson(response, 200, { tasks: await system.listAllTasks({ limit }) });
+      }
+      if (request.method === 'POST' && url.pathname === '/tasks/reconcile-stalled') {
+        if (typeof system.reconcileStalledTasks !== 'function') fail(501, 'Task reconciliation is unavailable');
+        return sendJson(response, 200, { result: await system.reconcileStalledTasks() });
+      }
       if (request.method === 'GET' && url.pathname === '/agents') {
         return sendJson(response, 200, { agents: await system.listAgents() });
       }
@@ -201,6 +216,26 @@ export function createRuntimeHost(options = {}) {
       if (request.method === 'POST' && desktopParams) {
         const desktop = await system.ensureDesktop(desktopParams[0]);
         return sendJson(response, 200, { desktop });
+      }
+
+      const delegationCancelParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/delegations\/([^/]+)\/cancel$/);
+      if (request.method === 'POST' && delegationCancelParams) {
+        if (typeof system.cancelDelegation !== 'function') fail(501, 'Delegation cancellation is unavailable');
+        const cancelled = system.cancelDelegation(delegationCancelParams[0], delegationCancelParams[1]);
+        if (!cancelled) fail(404, 'No active delegation belongs to this coordinator and task');
+        return sendJson(response, 200, { ok: true, cancelled: true });
+      }
+      const delegationParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/delegations$/);
+      if (request.method === 'POST' && delegationParams) {
+        if (typeof system.delegateTask !== 'function') fail(501, 'Task delegation is unavailable');
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['role', 'targetAgentId', 'task', 'dependsOn', 'fallbackAgentIds', 'maxAttempts']);
+        if (typeof body.role !== 'string' || typeof body.targetAgentId !== 'string' ||
+            typeof body.task !== 'string' || !body.task.trim()) {
+          fail(400, 'role, targetAgentId and non-empty task are required');
+        }
+        const result = await system.delegateTask(delegationParams[0], body);
+        return sendJson(response, result.ok ? 200 : 409, { result });
       }
 
       const turnParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/turn$/);

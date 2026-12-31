@@ -109,6 +109,14 @@ export function createAgentRuntime(options = {}) {
 
   async function emit(event) {
     try { await onEvent(event); } catch { /* observability must not change tool authorization or execution */ }
+    if (event?.agentId && event?.taskId && typeof store.updateTask === 'function') {
+      try {
+        await store.updateTask(event.agentId, event.taskId, {
+          heartbeatAt: event.at ?? new Date().toISOString(),
+          event
+        });
+      } catch { /* a heartbeat must never mask the model/tool result */ }
+    }
   }
 
   async function performTurn(request) {
@@ -125,7 +133,12 @@ export function createAgentRuntime(options = {}) {
     let finalText = '';
 
     await store.createTask({
-      agentId, taskId, input: request.input, status, startedAt
+      agentId, taskId, input: request.input, status, startedAt,
+      parentTask: request.parentTask ?? null,
+      dependencies: request.dependencies ?? [],
+      assignedRole: request.assignedRole ?? request.agentConfig?.role ?? null,
+      attempt: request.attempt ?? 1,
+      maxAttempts: request.maxAttempts ?? 1
     });
     await store.appendHistory(agentId, [{ role: 'user', content: request.input }]);
     await emit({ type: 'turn.started', agentId, taskId, at: startedAt });
