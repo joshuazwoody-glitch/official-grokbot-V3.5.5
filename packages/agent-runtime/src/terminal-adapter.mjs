@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 
 const MAX_COMMAND_BYTES = 8192;
-const MAX_OUTPUT_BYTES = 128 * 1024;
+const MAX_OUTPUT_BYTES = 64 * 1024;
 const MAX_TIMEOUT_MS = 120000;
 const COMMAND_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -28,7 +28,7 @@ function descriptor(id, name, description, inputSchema, permission, scope, timeo
     permissions: { level: permission, scopes: [scope] },
     execution: {
       environment: 'desktop', timeoutMs, maxInputBytes: 12 * 1024,
-      maxOutputBytes: 160 * 1024, maxConcurrent: 1,
+      maxOutputBytes: 320 * 1024, maxConcurrent: 1,
       retryPolicy: 'never', maxRetries: 0
     },
     security: {
