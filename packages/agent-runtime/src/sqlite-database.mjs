@@ -14,6 +14,9 @@ function assertMigration(migration) {
       !MIGRATION_ID.test(migration.id) || typeof migration.up !== 'function') {
     throw new SqliteDatabaseError('INVALID_MIGRATION', 'Migration requires a sortable numeric ID and synchronous up(db) function');
   }
+  if (migration.up.constructor?.name === 'AsyncFunction') {
+    throw new SqliteDatabaseError('ASYNC_MIGRATION', 'SQLite migration callbacks must be synchronous and must not be async functions');
+  }
   if (typeof migration.checksum !== 'string' || !/^[a-f0-9]{64}$/.test(migration.checksum)) {
     throw new SqliteDatabaseError('INVALID_MIGRATION', 'Migration requires a SHA-256 checksum');
   }
@@ -101,7 +104,10 @@ export async function createSqliteDatabase(options = {}) {
           if (existing.checksum !== migration.checksum) throw new SqliteDatabaseError('MIGRATION_CHECKSUM_MISMATCH', 'Applied migration was modified: ' + migration.id);
           continue;
         }
-        migration.up(db);
+        const result = migration.up(db);
+        if (isPromise(result)) {
+          throw new SqliteDatabaseError('ASYNC_MIGRATION', 'SQLite migration callbacks must return synchronously');
+        }
         insert.run(migration.id, migration.checksum, new Date().toISOString());
       }
     });

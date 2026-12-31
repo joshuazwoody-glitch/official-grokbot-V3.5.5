@@ -68,3 +68,37 @@ test('uses transactions with rollback and rejects async callbacks', async (t) =>
   assert.equal(asyncCallbackExecuted, false, 'async transaction callback must be rejected before invocation');
   assert.throws(() => db.transaction(() => {}, 'UNSAFE'), /Unsupported SQLite transaction mode/);
 });
+
+test('rejects async migration callbacks before invocation', async (t) => {
+  const db = await createSqliteDatabase({ filename: ':memory:' });
+  t.after(() => db.close());
+  let executed = false;
+  const asyncMigration = {
+    id: '003_async_migration',
+    checksum: migrationChecksum('async migration must not execute'),
+    async up(database) {
+      executed = true;
+      database.exec('CREATE TABLE async_migration_side_effect (id TEXT)');
+    }
+  };
+  assert.throws(() => db.migrate([asyncMigration]), { code: 'ASYNC_MIGRATION' });
+  assert.equal(executed, false, 'async migration must be rejected before its body executes');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _grokbot_schema_migrations').get().count, 0);
+  assert.throws(() => db.prepare('SELECT * FROM async_migration_side_effect'), /no such table/);
+});
+
+test('rolls back a synchronous migration that unexpectedly returns a thenable', async (t) => {
+  const db = await createSqliteDatabase({ filename: ':memory:' });
+  t.after(() => db.close());
+  const migration = {
+    id: '004_thenable_migration',
+    checksum: migrationChecksum('thenable migration'),
+    up(database) {
+      database.exec('CREATE TABLE thenable_migration_side_effect (id TEXT)');
+      return Promise.resolve();
+    }
+  };
+  assert.throws(() => db.migrate([migration]), { code: 'ASYNC_MIGRATION' });
+  assert.throws(() => db.prepare('SELECT * FROM thenable_migration_side_effect'), /no such table/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _grokbot_schema_migrations').get().count, 0);
+});
