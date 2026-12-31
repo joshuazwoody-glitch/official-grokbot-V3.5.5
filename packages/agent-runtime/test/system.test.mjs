@@ -550,6 +550,12 @@ test('terminal execution is opt-in, revocable and restored from persistent agent
   );
   assert.equal((await system.getAgentConfig('agent-system')).allowTerminalExecution, true);
 
+  assert.equal(await system.revokeTool('agent-system', 'terminal.start'), true);
+  assert.ok(!system.discoverTools('agent-system').some((tool) => tool.id.startsWith('terminal.')));
+  assert.equal((await system.getAgentConfig('agent-system')).allowTerminalExecution, false);
+
+  const enabledAgain = await system.registerAgent('agent-system', { allowTerminalExecution: true });
+  assert.ok(enabledAgain.discoveredTools.some((tool) => tool.id === 'terminal.start'));
   const disabled = await system.registerAgent('agent-system', { allowTerminalExecution: false });
   assert.ok(!disabled.discoveredTools.some((tool) => tool.id.startsWith('terminal.')));
   assert.equal((await system.getAgentConfig('agent-system')).allowTerminalExecution, false);
