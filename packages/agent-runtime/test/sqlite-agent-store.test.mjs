@@ -273,3 +273,28 @@ test('rejects a symlinked legacy directory without importing files outside the s
   await assert.rejects(() => store.initialize(), { code: 'LEGACY_UNSAFE_PATH' });
   assert.deepEqual(await fs.readFile(sourcePath), sourceBytes);
 });
+
+test('does not silently skip a legacy record when its previously imported SQLite row is missing', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-sqlite-missing-row-'));
+  let store, db;
+  t.after(async () => { await db?.close(); await store?.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const legacy = createFileAgentStore({ dataDir: dir });
+  await legacy.saveAgentConfig('agent-a', { name: 'Original source' });
+  store = createSqliteAgentStore({ dataDir: dir });
+  await store.initialize();
+  await store.close();
+
+  db = await createSqliteDatabase({ filename: path.join(dir, 'agent-store.sqlite') });
+  db.prepare('DELETE FROM agent_configs WHERE agent_id = ?').run('agent-a');
+  await db.close();
+  db = null;
+
+  store = createSqliteAgentStore({ dataDir: dir });
+  await assert.rejects(() => store.initialize(), { code: 'LEGACY_IMPORT_CONFLICT' });
+  db = await createSqliteDatabase({ filename: path.join(dir, 'agent-store.sqlite') });
+  const conflict = db.prepare('SELECT reason, raw_json FROM legacy_import_conflicts').get();
+  assert.equal(conflict.reason, 'imported-row-missing');
+  assert.match(conflict.raw_json, /Original source/);
+  assert.equal((await fs.readFile(path.join(dir, 'agents', 'agent-a.config.json'), 'utf8')).includes('Original source'), true);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM agent_configs WHERE agent_id = ?').get('agent-a').count, 0);
+});

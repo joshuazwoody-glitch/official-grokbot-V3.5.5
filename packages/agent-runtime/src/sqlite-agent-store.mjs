@@ -294,14 +294,6 @@ export function createSqliteAgentStore(options = {}) {
       const decoded = decodeLegacy(source, raw);
       const result = database.transaction((db) => {
         const previous = db.prepare('SELECT sha256 FROM legacy_imports WHERE source_path = ?').get(source.relative);
-        if (previous) {
-          if (previous.sha256 === checksum) return 'skipped';
-          db.prepare(`INSERT OR IGNORE INTO legacy_import_conflicts
-            (source_path, sha256, entity_type, entity_key, reason, raw_json, detected_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .run(source.relative, checksum, source.type, source.key, 'source-changed-after-import', raw.toString('utf8'), new Date().toISOString());
-          return 'conflict';
-        }
         const existing = source.type === 'agent-config'
           ? db.prepare('SELECT 1 AS found FROM agent_configs WHERE agent_id = ?').get(source.key)
           : source.type === 'agent-history'
@@ -309,6 +301,15 @@ export function createSqliteAgentStore(options = {}) {
             : source.type === 'mcp-config'
               ? db.prepare('SELECT 1 AS found FROM mcp_server_configs WHERE server_id = ?').get(source.key)
               : db.prepare('SELECT 1 AS found FROM tasks WHERE agent_id = ? AND task_id = ?').get(source.agentId, source.taskId);
+        if (previous) {
+          if (previous.sha256 === checksum && existing) return 'skipped';
+          const reason = previous.sha256 !== checksum ? 'source-changed-after-import' : 'imported-row-missing';
+          db.prepare(`INSERT OR IGNORE INTO legacy_import_conflicts
+            (source_path, sha256, entity_type, entity_key, reason, raw_json, detected_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(source.relative, checksum, source.type, source.key, reason, raw.toString('utf8'), new Date().toISOString());
+          return 'conflict';
+        }
         if (existing) {
           db.prepare(`INSERT OR IGNORE INTO legacy_import_conflicts
             (source_path, sha256, entity_type, entity_key, reason, raw_json, detected_at)
