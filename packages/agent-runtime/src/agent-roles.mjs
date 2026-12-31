@@ -48,7 +48,7 @@ export function getAgentRole(role) {
 export function resolveRoleCapabilities(role, config = {}, previousConfig = null) {
   const selected = getAgentRole(role);
   if (role === 'custom') {
-    const previous = !previousConfig?.role || previousConfig.role === 'custom' ? previousConfig : {};
+    const previous = !previousConfig?.role || previousConfig.role === 'custom' ? (previousConfig ?? {}) : {};
     return Object.fromEntries(CAPABILITY_KEYS.map((key) => [
       key, key === 'allowDelegation' ? false : (config[key] ?? previous[key] ?? false)
     ]));
