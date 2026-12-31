@@ -278,6 +278,12 @@ export function createGrokBotSystem(options = {}) {
       for (const id of [...filesystemReadIds, ...filesystemWriteIds]) registry.revokeAgentTool(agentId, id);
       return true;
     }
+    const terminalToolIds = ['terminal.start', 'terminal.poll', 'terminal.cancel'];
+    if (terminalToolIds.includes(toolId)) {
+      await agentStore.saveAgentConfig(agentId, { ...config, allowTerminalExecution: false });
+      for (const id of terminalToolIds) registry.revokeAgentTool(agentId, id);
+      return true;
+    }
     const assignments = (config.toolAssignments ?? []).filter((item) => item.toolId !== toolId);
     await agentStore.saveAgentConfig(agentId, { ...config, toolAssignments: assignments });
     return registry.revokeAgentTool(agentId, toolId);
