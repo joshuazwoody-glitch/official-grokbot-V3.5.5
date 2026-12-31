@@ -202,85 +202,85 @@ export function createAgentOrchestrator(options = {}) {
         }
         const workerAgentId = candidates[index];
         if (countActive(activeWorkers, workerAgentId) >= MAX_PER_WORKER) {
-        lastFailure = { status: 'busy', agentId: workerAgentId, message: 'Specialist already has an active task' };
-        continue;
-      }
-      const workerTaskId = createId();
-      if (typeof workerTaskId !== 'string' || !TASK_ID.test(workerTaskId)) throw new Error('Task ID generator returned an invalid ID');
-      const controller = new AbortController();
-      const cancelFromParent = () => controller.abort(signal?.reason ?? new Error('Parent task cancelled'));
-      if (signal?.aborted) cancelFromParent();
-      else signal?.addEventListener('abort', cancelFromParent, { once: true });
-      activeTasks.set(workerTaskId, { coordinatorAgentId, parentTaskId, workerAgentId, controller });
-      changeCount(activeCoordinators, coordinatorAgentId, 1);
-      changeCount(activeWorkers, workerAgentId, 1);
-      globalActive++;
-      attemptsUsed++;
+          lastFailure = { status: 'busy', agentId: workerAgentId, message: 'Specialist already has an active task' };
+          continue;
+        }
+        const workerTaskId = createId();
+        if (typeof workerTaskId !== 'string' || !TASK_ID.test(workerTaskId)) throw new Error('Task ID generator returned an invalid ID');
+        const controller = new AbortController();
+        const cancelFromParent = () => controller.abort(signal?.reason ?? new Error('Parent task cancelled'));
+        if (signal?.aborted) cancelFromParent();
+        else signal?.addEventListener('abort', cancelFromParent, { once: true });
+        activeTasks.set(workerTaskId, { coordinatorAgentId, parentTaskId, workerAgentId, controller });
+        changeCount(activeCoordinators, coordinatorAgentId, 1);
+        changeCount(activeWorkers, workerAgentId, 1);
+        globalActive++;
+        attemptsUsed++;
 
-      let result = null;
-      let failure = null;
-      try {
-        // Persist exactly one child-start event while inside the cleanup
-        // scope so a storage failure cannot leak in-memory concurrency slots.
-        await emitParent(coordinatorAgentId, parentTaskId, {
-          type: 'delegation.worker.started',
-          role: input.role,
-          workerAgentId,
-          workerTaskId,
-          attempt: index + 1,
-          dependencies
-        });
-        result = await runTurn({
-          agentId: workerAgentId, taskId: workerTaskId, input: input.task,
-          signal: controller.signal,
-          parentTask: { agentId: coordinatorAgentId, taskId: parentTaskId },
-          dependencies, assignedRole: input.role, attempt: index + 1, maxAttempts,
-          agentConfig: candidateConfigs[index]
-        });
-        if (!result?.ok || result.status !== 'completed') {
+        let result = null;
+        let failure = null;
+        try {
+          // Persist exactly one child-start event while inside the cleanup
+          // scope so a storage failure cannot leak in-memory concurrency slots.
+          await emitParent(coordinatorAgentId, parentTaskId, {
+            type: 'delegation.worker.started',
+            role: input.role,
+            workerAgentId,
+            workerTaskId,
+            attempt: index + 1,
+            dependencies
+          });
+          result = await runTurn({
+            agentId: workerAgentId, taskId: workerTaskId, input: input.task,
+            signal: controller.signal,
+            parentTask: { agentId: coordinatorAgentId, taskId: parentTaskId },
+            dependencies, assignedRole: input.role, attempt: index + 1, maxAttempts,
+            agentConfig: candidateConfigs[index]
+          });
+          if (!result?.ok || result.status !== 'completed') {
+            failure = {
+              status: result?.status ?? 'failed',
+              message: 'Specialist task did not complete successfully',
+              toolCalls: result?.toolCalls ?? 0
+            };
+          }
+        } catch (error) {
+          const taskRecord = await store.getTask(workerAgentId, workerTaskId);
           failure = {
-            status: result?.status ?? 'failed',
-            message: 'Specialist task did not complete successfully',
-            toolCalls: result?.toolCalls ?? 0
+            status: taskRecord?.status ?? 'failed',
+            message: String(error?.message ?? error).slice(0, 500),
+            toolCalls: taskRecord?.toolCalls ?? 0
+          };
+        } finally {
+          signal?.removeEventListener('abort', cancelFromParent);
+          activeTasks.delete(workerTaskId);
+          changeCount(activeCoordinators, coordinatorAgentId, -1);
+          changeCount(activeWorkers, workerAgentId, -1);
+          globalActive--;
+        }
+
+        if (!failure) {
+          await emitParent(coordinatorAgentId, parentTaskId, {
+            type: 'delegation.completed', role: input.role, workerAgentId, workerTaskId,
+            attempt: index + 1, outputPreview: String(result.output ?? '').slice(0, 4000),
+            toolCalls: result.toolCalls ?? 0
+          });
+          return {
+            ok: true, status: 'completed', role: input.role, workerAgentId, workerTaskId,
+            parentAgentId: coordinatorAgentId, parentTaskId, attempt: index + 1, dependencies,
+            toolCalls: result.toolCalls ?? 0, output: String(result.output ?? '').slice(0, 12000)
           };
         }
-      } catch (error) {
-        const taskRecord = await store.getTask(workerAgentId, workerTaskId);
-        failure = {
-          status: taskRecord?.status ?? 'failed',
-          message: String(error?.message ?? error).slice(0, 500),
-          toolCalls: taskRecord?.toolCalls ?? 0
-        };
-      } finally {
-        signal?.removeEventListener('abort', cancelFromParent);
-        activeTasks.delete(workerTaskId);
-        changeCount(activeCoordinators, coordinatorAgentId, -1);
-        changeCount(activeWorkers, workerAgentId, -1);
-        globalActive--;
-      }
 
-      if (!failure) {
+        lastFailure = { ...failure, workerAgentId, workerTaskId };
         await emitParent(coordinatorAgentId, parentTaskId, {
-          type: 'delegation.completed', role: input.role, workerAgentId, workerTaskId,
-          attempt: index + 1, outputPreview: String(result.output ?? '').slice(0, 4000),
-          toolCalls: result.toolCalls ?? 0
+          type: 'delegation.failed', role: input.role, workerAgentId, workerTaskId,
+          attempt: index + 1, status: failure.status, message: failure.message, toolCalls: failure.toolCalls
         });
-        return {
-          ok: true, status: 'completed', role: input.role, workerAgentId, workerTaskId,
-          parentAgentId: coordinatorAgentId, parentTaskId, attempt: index + 1, dependencies,
-          toolCalls: result.toolCalls ?? 0, output: String(result.output ?? '').slice(0, 12000)
-        };
+        // Never replay a task after it has executed a tool or could have performed a side effect.
+        if (failure.toolCalls > 0 || ['cancelled', 'limit_reached', 'stalled'].includes(failure.status)) break;
+        if (!['failed', 'interrupted'].includes(failure.status)) break;
       }
-
-      lastFailure = { ...failure, workerAgentId, workerTaskId };
-      await emitParent(coordinatorAgentId, parentTaskId, {
-        type: 'delegation.failed', role: input.role, workerAgentId, workerTaskId,
-        attempt: index + 1, status: failure.status, message: failure.message, toolCalls: failure.toolCalls
-      });
-      // Never replay a task after it has executed a tool or could have performed a side effect.
-      if (failure.toolCalls > 0 || ['cancelled', 'limit_reached', 'stalled'].includes(failure.status)) break;
-      if (!['failed', 'interrupted'].includes(failure.status)) break;
-    }
 
       return {
         ok: false, status: lastFailure?.status ?? 'failed', role: input.role,
