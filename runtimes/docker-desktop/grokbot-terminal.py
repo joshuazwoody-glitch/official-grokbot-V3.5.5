@@ -118,7 +118,7 @@ def start(req):
             continue
         try:
             state = load_json(item / "status.json")
-            if state.get("status") == "running":
+            if state.get("status") in ("queued", "running"):
                 active += 1
         except Exception:
             continue
@@ -126,6 +126,15 @@ def start(req):
         fail("This desktop already has the maximum of 3 concurrent terminal jobs")
     command_id = req.get("commandId")
     directory = job_dir(command_id)
+    if directory.exists():
+        if (directory / "cancel").exists() and not (directory / "status.json").exists():
+            atomic_json(directory / "status.json", {
+                "commandId": command_id, "status": "cancelled",
+                "createdAt": time.time(), "finishedAt": time.time(),
+                "processPid": None, "processStartTicks": None, "exitCode": None
+            })
+            return {"ok": True, "commandId": command_id, "status": "cancelled"}
+        fail("Command ID has already been used")
     directory.mkdir(mode=0o700)
     atomic_json(directory / "request.json", {
         "command": command,
@@ -262,6 +271,13 @@ def worker(command_id):
 def poll(command_id):
     directory = job_dir(command_id)
     status = load_json(directory / "status.json")
+    if status.get("status") == "running":
+        pid = status.get("processPid")
+        ticks = status.get("processStartTicks")
+        if not isinstance(pid, int) or proc_start_ticks(pid) != ticks:
+            status.update(status="interrupted", finishedAt=time.time(),
+                          processPid=None, processStartTicks=None)
+            atomic_json(directory / "status.json", status)
     def read_bounded(filename):
         try:
             with open(directory / filename, "rb") as stream:
@@ -277,11 +293,17 @@ def poll(command_id):
 
 def cancel(command_id):
     directory = job_dir(command_id)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     status_path = directory / "status.json"
-    status = load_json(status_path)
+    cancel_path = directory / "cancel"
+    cancel_path.write_text("cancelled", encoding="ascii")
+    try:
+        status = load_json(status_path)
+    except FileNotFoundError:
+        return {"ok": True, "commandId": command_id, "status": "cancellation_requested"}
     if status.get("status") not in ("queued", "running"):
         return {"ok": True, "commandId": command_id, "status": status.get("status")}
-    signal_job(status_path, directory / "cancel")
+    signal_job(status_path, cancel_path)
     return {"ok": True, "commandId": command_id, "status": "cancellation_requested"}
 
 
