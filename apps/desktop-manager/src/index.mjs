@@ -114,6 +114,55 @@ export async function runDockerJson(container, payload, timeoutMs = 15_000) {
   });
 }
 
+export async function runDockerTerminal(container, payload, timeoutMs = 15_000) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn('docker', ['container', 'exec', '-i', container, '/usr/local/bin/grokbot-terminal'], {
+    windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe']
+  });
+  const stdout = [];
+  const stderr = [];
+  let outBytes = 0;
+  let settled = false;
+  return await new Promise((resolve, reject) => {
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error('Terminal control operation timed out'));
+    }, timeoutMs);
+    child.on('error', (error) => finish(error));
+    child.stdout.on('data', (chunk) => {
+      outBytes += chunk.length;
+      if (outBytes > 512 * 1024) {
+        child.kill();
+        finish(new Error('Terminal control response exceeded 512 KiB'));
+      } else stdout.push(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.reduce((n, part) => n + part.length, 0) < 16 * 1024) stderr.push(chunk);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      let parsed;
+      try { parsed = JSON.parse(Buffer.concat(stdout).toString('utf8')); }
+      catch {
+        return finish(new Error('Terminal helper returned invalid JSON: ' +
+          Buffer.concat(stderr).toString('utf8').slice(0, 500)));
+      }
+      if (code !== 0 || parsed?.ok !== true) {
+        return finish(new Error(String(parsed?.error ?? 'Terminal operation failed').slice(0, 500)));
+      }
+      finish(null, parsed);
+    });
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
 function safeRecord(record) {
   return {
     id: record.id,
@@ -214,7 +263,7 @@ export async function createDesktopManager(options = {}) {
   }
   const docker = options.dockerRunner ?? runDocker;
   const dockerBinary = options.dockerBinaryRunner ?? runDockerBinary;
-  const dockerJson = options.dockerJsonRunner ?? runDockerJson;
+  const dockerJson = options.dockerJsonRunner ?? runDockerJson;\n  const dockerTerminal = options.dockerTerminalRunner ?? runDockerTerminal;
   const image = options.image ?? process.env.GROKBOT_DESKTOP_IMAGE ?? DEFAULT_IMAGE;
   const dataDir = path.resolve(options.dataDir ?? process.env.GROKBOT_DESKTOP_DATA ?? '../../data');
   const storePath = path.join(dataDir, 'desktops.json');
@@ -523,6 +572,54 @@ export async function createDesktopManager(options = {}) {
           return sendJson(response, 200, { ok: true, action, agentId: desktop.agentId });
         }
       }
+      const terminalMatch = url.pathname.match(/^\\/desktops\\/([^/]+)\\/terminal$/);
+      if (request.method === 'POST' && terminalMatch) {
+        const id = decodeURIComponent(terminalMatch[1]);
+        const desktop = findDesktop(id);
+        if (request.headers['x-grokbot-agent'] !== desktop.agentId) {
+          throw new HttpError(403, 'Agent is not assigned to this desktop');
+        }
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            !['start', 'poll', 'cancel'].includes(body.operation)) {
+          throw new HttpError(400, 'Terminal operation must be start, poll, or cancel');
+        }
+        const validCommandId = (value) => typeof value === 'string' &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+        let payload;
+        if (body.operation === 'start') {
+          if (Object.keys(body).some((key) => !['operation', 'commandId', 'command', 'cwd', 'timeoutMs', 'maxOutputBytes'].includes(key)) ||
+              !validCommandId(body.commandId) || typeof body.command !== 'string' ||
+              !body.command.trim() || Buffer.byteLength(body.command, 'utf8') > 8192 ||
+              (body.cwd !== undefined && (typeof body.cwd !== 'string' || body.cwd.length > 1024)) ||
+              (body.timeoutMs !== undefined && (!Number.isInteger(body.timeoutMs) || body.timeoutMs < 1000 || body.timeoutMs > 120000)) ||
+              (body.maxOutputBytes !== undefined && (!Number.isInteger(body.maxOutputBytes) || body.maxOutputBytes < 1024 || body.maxOutputBytes > 131072))) {
+            throw new HttpError(400, 'Terminal start requires a command (max 8192 bytes), a UUID, and bounded optional cwd/timeout/output values');
+          }
+          payload = { operation: 'start', commandId: body.commandId, command: body.command,
+            cwd: body.cwd ?? '.', timeoutMs: body.timeoutMs ?? 60000,
+            maxOutputBytes: body.maxOutputBytes ?? 131072 };
+        } else {
+          if (Object.keys(body).some((key) => !['operation', 'commandId'].includes(key)) ||
+              !validCommandId(body.commandId)) {
+            throw new HttpError(400, 'Terminal poll/cancel requires only a valid commandId');
+          }
+          payload = { operation: body.operation, commandId: body.commandId };
+        }
+        if (body.operation === 'start') {
+          let clientAborted = false;
+          request.once('aborted', () => {
+            clientAborted = true;
+            void dockerTerminal(desktop.container, { operation: 'cancel', commandId: body.commandId }, 5000).catch(() => {});
+          });
+          const result = await dockerTerminal(desktop.container, payload, 15000);
+          if (clientAborted || response.destroyed) return;
+          return sendJson(response, 200, result);
+        }
+        const result = await dockerTerminal(desktop.container, payload, 10000);
+        return sendJson(response, 200, result);
+      }
+
       const filesMatch = url.pathname.match(/^\/desktops\/([^/]+)\/files$/);
       if (request.method === 'POST' && filesMatch) {
         const id = decodeURIComponent(filesMatch[1]);
