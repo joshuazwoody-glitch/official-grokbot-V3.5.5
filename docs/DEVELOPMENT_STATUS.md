@@ -17,7 +17,10 @@ Last updated: 2026-12-31.
 - Added the actual Responses API agent loop, persistent agent/task/history store, runtime composition, and authenticated loopback runtime host. Model calls are translated to provider-safe function names and executed only through the central registry.
 - Added a registry-bound MCP supervisor bridge, so MCP tool execution requires a registry-issued authorization proof and sensitive MCP calls pause for human approval.
 - Added per-desktop Chromium CDP on host loopback and Playwright tools for tab listing, DOM inspection, screenshots, administrator-allowlisted navigation, unique accessible-locator clicks and field fills. Mutating browser actions require approval and return fresh DOM/screenshot evidence.
-- Added the opt-in isolated terminal developer adapter: per-agent start/poll/cancel tools through central authorization, command deadlines, process-group cancellation, output/input caps, resource limits, bounded job history, and Git/Node/Python/native build tooling inside the desktop image. Full CI run [52982619373](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52982619373) passed all software suites, Docker image build, and the in-container terminal/desktop smoke test.
+- Added the opt-in isolated terminal developer adapter: per-agent start/poll/cancel tools through central authorization, command deadlines, process-group cancellation, output/input caps, resource limits, bounded job history, and Git/Node/Python/native build tooling inside the desktop image.
+- Added specialist role profiles (coordinator, planner, developer, researcher, browser operator, tester, debugger and custom) with distinct instructions and default capability ceilings. Roles can be narrowed but not expanded beyond their profile; persisted roles and tool grants are revalidated before startup restores tools.
+- Added a one-level coordinator delegation tool using the normal agent runtime and central tool registry. It creates durable parent/child task records, records heartbeats and bounded event histories, enforces per-coordinator/worker/global concurrency budgets, validates direct-child dependencies, supports owner-scoped cancellation, and marks stale tasks during startup reconciliation. A failed worker is reassigned only if it failed before executing any tool, avoiding automatic replay of side effects.
+- Added authenticated runtime-host endpoints for role discovery, global task listing, stalled-task reconciliation, direct coordinator delegation and cancellation. A coordinator model-turn integration test exercises real tool-call dispatch to a developer specialist through the shared runtime.
 
 ## Verified in GitHub Actions
 
@@ -29,6 +32,8 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 
 ## In progress
 
+- Expand model-provider routing, configuration, health checks, per-agent model selection and safe fallback policies.
+- Build the real dashboard on top of the authenticated runtime-host APIs.
 - Run the desktop manager on a real Windows/Docker host and connect with a browser to the noVNC viewer.
 - Verify two-desktop isolation, persistent home files, stop/start, manager restart and independent delete on the target host.
 
@@ -38,7 +43,7 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
 - Clipboard/window tools, dashboard UI, provider expansion and Windows packaging remain unfinished. Terminal execution code and tests are committed on the feature branch, but completion is conditional on the current candidate's full CI run. Terminal network egress is not allowlisted and the workspace does not yet have a hard disk quota.
-- Model-connected agent tool-planning loop, Quinn/Bob task DAG, provider routing, durable agent memory, and Windows packaging/updater.
+- Full general-purpose task DAG scheduling, worker-to-worker messaging, approved artifact exchange, durable scheduler/lease service, intelligent retries after side effects, durable agent memory, provider routing beyond the initial adapter, dashboard, and Windows packaging/updater.
 
 ## Verification rule
 
@@ -46,7 +51,7 @@ GitHub Actions results verify the tests and Linux image/smoke environment stated
 
 ## Latest complete verification
 
-Run [52982619373](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52982619373), commit `c08b6b7afa50b1b7b6f9139a286c839604f67c24`, completed successfully. The six software test groups, Docker image build, and desktop/noVNC smoke—including terminal execution, Git/Node availability, cancellation, timeout and output-limit enforcement—all passed. The preceding browser-tab baseline was run [52980726086](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52980726086).
+Run [52986463525](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52986463525), commit `d7be520e8509ef0f96da31bc0ad1c2b59078fce5`, completed successfully. The six software test groups, Docker image build, and desktop/noVNC/terminal smoke all passed. This candidate also includes role-specific permission profiles, live coordinator-to-specialist delegation, persisted parent/child task metadata, and authenticated host task/role endpoints.
 
 Earlier verification also includes run [52818373561](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52818373561), commit 905154c1fc3180b5d8610ccb1cb70e77074fd987, completed successfully. Desktop manager, tool registry, agent-runtime unit tests, system integration tests, runtime host, MCP supervisor, Docker image build and expanded desktop/browser smoke all passed. The system integration test verifies a model tool call writes a file to the agent-owned workspace, then reads and searches it through the authorized registry.
 
