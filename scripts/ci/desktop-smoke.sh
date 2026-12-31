@@ -175,6 +175,21 @@ if (major < 22 || (major === 22 && (minor < 22 || (minor === 22 && patch < 3))))
 console.log("Node.js " + process.versions.node + " passed the minimum-version check.");
 '
 docker exec "$CONTAINER" git --version >/dev/null
+docker exec "$CONTAINER" bash -c '
+set -eu
+workspace=/home/grokbot/workspace/.terminal-git-smoke
+rm -rf "$workspace"
+mkdir -p "$workspace"
+cd "$workspace"
+git init -q -b main
+printf "grokbot-git-smoke\\n" > smoke.txt
+git add smoke.txt
+git commit -q -m "Verify isolated developer Git workflow"
+test -z "$(git status --porcelain)"
+git diff --quiet
+test "$(git branch --show-current)" = "main"
+test "$(git log -1 --format=%an)" = "GrokBot Agent"
+'
 
 # Start and poll a real shell command through the container-side job manager.
 COMMAND_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
