@@ -154,7 +154,7 @@ export function createTerminalRegistryAdapter(options = {}) {
       [descriptor('terminal.cancel', 'Cancel terminal command',
         'Request termination of a running command and its process group inside your desktop container.',
         { type: 'object', properties: {
-          commandId: { type: 'string', pattern: COMMAND_ID.source }
+          commandId: { type: 'string', minLength: 36, maxLength: 36 }
         }, required: ['commandId'], additionalProperties: false },
         'normal-execution', 'terminal:control'), 'cancel']
     ];
