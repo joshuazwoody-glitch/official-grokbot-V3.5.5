@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-31.
 
-## Latest complete workflow
+## Stage 1 SQLite infrastructure\n\nThe adapter and focused migration tests have been committed. CI execution is pending; no Stage 1 tests are marked passed until Linux and Windows jobs complete successfully.\n\n## Latest complete workflow
 
 [GitHub Actions run 52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185)
 

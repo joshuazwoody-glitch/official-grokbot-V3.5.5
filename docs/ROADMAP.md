@@ -34,7 +34,7 @@ Provider routing covers OpenAI, Anthropic, Google/Gemini, xAI, OpenRouter, Groq,
 
 The dashboard is served by the same-origin runtime host and calls authenticated APIs. Its static/CSP, host and system integration paths are covered by CI, but a full browser E2E workflow and target-host live viewer validation remain outstanding.
 
-## Next dependency-aware milestone
+## Stage 1 — SQLite database infrastructure\n\nImplemented a dependency-free adapter using Node built-in `node:sqlite`, secure local database creation, foreign-key/WAL/FULL-sync settings, synchronous transaction boundaries, ordered versioned migrations, checksums and rollback/repeatability tests. The live agent store remains file-backed until later stages. CI for the Stage 1 source commit is pending.\n\n## Next dependency-aware milestone
 
 Build a transactional persistence foundation before expanding orchestration into a general DAG/message scheduler or adding durable memory. Migrate the current file-backed agent/task state behind its existing store contract to a versioned SQLite implementation, with migrations, atomic task/event updates, process coordination, backup/restore and compatibility tests. Avoid introducing a native dependency that makes Windows installation fragile; verify the chosen SQLite runtime against the repository's supported Node versions before adoption.
 

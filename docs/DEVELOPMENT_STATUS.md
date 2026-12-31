@@ -34,7 +34,7 @@ This is automated GitHub-hosted CI evidence. It is not proof of interactive oper
 
 ## Remaining work
 
-### Highest-priority architecture dependency
+### Stage 1 database infrastructure\n- Added a Node built-in `node:sqlite` adapter with secure local file creation, foreign-key enforcement, WAL/FULL-sync settings, bounded busy timeout, synchronous transaction helper, ordered checksum-verified migrations and rollback behavior.\n- Added focused database adapter/migration tests. This does not yet switch live agent/task persistence from JSON files.\n- CI verification for the source commit is pending; no test pass is claimed.\n\n## Highest-priority architecture dependency
 - Replace file-backed agent/task persistence with a transactional, versioned SQLite implementation behind the existing store contract.
 - Preserve/migrate existing JSON records safely and test concurrent writes, crash consistency, backup/restore and authorization boundaries.
 - Confirm the SQLite runtime works on supported Windows Node versions without introducing fragile native build requirements.
