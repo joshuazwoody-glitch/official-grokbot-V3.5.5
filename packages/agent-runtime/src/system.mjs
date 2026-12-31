@@ -94,16 +94,46 @@ export function createGrokBotSystem(options = {}) {
   });
   const mcpBridge = createMcpRegistryBridge({ registry, supervisor });
 
-  let model = options.model ?? null;
-  if (!model && options.modelApiKey) {
-    model = createResponsesApiModel({
-      baseUrl: options.modelBaseUrl ?? 'https://api.x.ai/v1',
-      apiKey: options.modelApiKey,
-      model: options.modelName ?? 'grok-4.1-fast',
-      fetchImpl: options.modelFetch,
-      timeoutMs: options.modelTimeoutMs
-    });
-  }
+  const legacyModel = options.modelApiKey ? createResponsesApiModel({
+    baseUrl: options.modelBaseUrl ?? 'https://api.x.ai/v1',
+    apiKey: options.modelApiKey,
+    model: options.modelName ?? 'grok-4.1-fast',
+    fetchImpl: options.modelFetch,
+    timeoutMs: options.modelTimeoutMs
+  }) : null;
+  const providerConfig = options.providers ?? (() => {
+    const raw = process.env.GROKBOT_PROVIDER_CONFIG ?? '';
+    if (!raw) return {};
+    let value;
+    try { value = JSON.parse(raw); }
+    catch (error) { throw new Error('GROKBOT_PROVIDER_CONFIG is invalid JSON: ' + error.message); }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new TypeError('GROKBOT_PROVIDER_CONFIG must contain an object keyed by provider ID');
+    }
+    return value;
+  })();
+  const defaultModel = options.defaultModel ?? process.env.GROKBOT_DEFAULT_MODEL ?? null;
+  const fallbackModels = options.fallbackModels ?? String(process.env.GROKBOT_FALLBACK_MODELS ?? '')
+    .split(',').map((item) => item.trim()).filter(Boolean);
+  const providerEnabled = Object.keys(providerConfig).length > 0 || !!defaultModel || fallbackModels.length > 0;
+  const providerManager = options.providerManager ?? (!options.model && providerEnabled
+    ? createProviderManagerModel({
+        providers: providerConfig,
+        defaultModel,
+        fallbackModels,
+        fetchImpl: options.providerFetch,
+        timeoutMs: options.providerTimeoutMs,
+        onUsage: async (usage) => {
+          if (usage.agentId && usage.taskId) {
+            await agentStore.updateTask(usage.agentId, usage.taskId, {
+              event: { type: 'model.usage', ...usage, at: new Date().toISOString() }
+            });
+          }
+          try { await options.onModelUsage?.(usage); } catch {}
+        }
+      })
+    : null);
+  const model = options.model ?? providerManager ?? legacyModel;
 
   const baseSystemPrompt = options.systemPrompt ?? '';
   const runtime = createAgentRuntime({
@@ -136,6 +166,7 @@ export function createGrokBotSystem(options = {}) {
       throw new TypeError('Agent configuration must be an object');
     }
     const previousConfig = await agentStore.getAgentConfig(agentId);
+    if (providerManager && config.model !== undefined) providerManager.resolveModel(config.model);
     const role = config.role ?? previousConfig?.role ?? 'custom';
     const capabilities = resolveRoleCapabilities(role, config, previousConfig);
     const toolAssignments = config.toolAssignments ?? previousConfig?.toolAssignments ?? [];
@@ -337,6 +368,7 @@ export function createGrokBotSystem(options = {}) {
           // Re-validate persisted role and capability flags before assigning
           // any tools. Startup must never trust a modified config file.
           const role = config.role ?? 'custom';
+          if (providerManager && config.model) providerManager.resolveModel(config.model);
           const capabilities = resolveRoleCapabilities(role, config, config);
           desktopAdapter.assignAgent(agentId, { allowDesktopControl: capabilities.allowDesktopControl });
           await browserAdapter.assignAgent(agentId, {
@@ -463,6 +495,15 @@ export function createGrokBotSystem(options = {}) {
     listAgentRoles: () => Object.entries(AGENT_ROLES).map(([id, value]) => ({
       id, description: value.description, capabilities: value.capabilities
     })),
+    listProviders: () => providerManager?.listProviders() ?? [],
+    healthCheckProvider: (providerId, signal) => {
+      if (!providerManager) throw new Error('Provider manager is not enabled');
+      return providerManager.healthCheck(providerId, signal);
+    },
+    resolveProviderModel: (modelRef) => {
+      if (!providerManager) throw new Error('Provider manager is not enabled');
+      return providerManager.resolveModel(modelRef);
+    },
     getTask: (agentId, taskId) => agentStore.getTask(agentId, taskId),
     getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
     discoverTools: (agentId) => registry.discover(agentId),

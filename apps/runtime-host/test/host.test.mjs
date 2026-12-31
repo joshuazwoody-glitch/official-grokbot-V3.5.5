@@ -25,6 +25,12 @@ function fakeSystem() {
     reconnectMcpServer: async (serverId, agentId) => ({ serverId, agentId, status: 'connected' }),
     removeMcpServer: async (serverId) => serverId === 'records-server',
     runTurn: async (request) => ({ ok: true, status: 'completed', output: 'done', ...request }),
+    listProviders: () => [{ id: 'ollama', configured: true, local: true, models: [{ id: 'qwen3:8b', capabilities: { tools: true } }] }],
+    healthCheckProvider: async (id) => ({ provider: id, ok: id === 'ollama', status: id === 'ollama' ? 'healthy' : 'unreachable' }),
+    resolveProviderModel: (value) => {
+      if (value !== 'ollama/qwen3:8b') throw new Error('Unknown provider model');
+      return { provider: 'ollama', id: 'qwen3:8b', capabilities: { tools: true } };
+    },
     listTasks: async () => [],
     listAllTasks: async ({ limit } = {}) => [{ agentId: 'agent-a', taskId: 'task-a', status: 'completed' }].slice(0, limit ?? 200),
     listAgentRoles: () => [{ id: 'coordinator' }, { id: 'developer' }, { id: 'researcher' }],
@@ -239,4 +245,44 @@ test('runtime host delegates and cancels tasks through coordinator-scoped system
     method: 'POST', headers
   });
   assert.equal(wrongOwner.status, 404);
+});
+
+
+test('provider endpoints are authenticated, redact secrets and expose provider health', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN };
+  assert.equal((await fetch(baseUrl + '/providers')).status, 401);
+  const response = await fetch(baseUrl + '/providers', { headers });
+  assert.equal(response.status, 200);
+  const providers = (await response.json()).providers;
+  assert.equal(providers[0].id, 'ollama');
+  assert.ok(!JSON.stringify(providers).includes('apiKey'));
+  const health = await fetch(baseUrl + '/providers/ollama/health', { method: 'POST', headers });
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).result.status, 'healthy');
+});
+
+test('per-agent model selection validates the only accepted field and returns capabilities', async (t) => {
+  const { baseUrl, system } = await withHost(t);
+  system.getAgentConfig = async (agentId) => agentId === 'agent-a' ? { name: 'A', role: 'developer' } : null;
+  system.registerAgent = async (agentId, config) => ({ agentId, config, assignedTools: [], discoveredTools: [] });
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const changed = await fetch(baseUrl + '/agents/agent-a/model', {
+    method: 'PUT', headers, body: JSON.stringify({ model: 'ollama/qwen3:8b' })
+  });
+  assert.equal(changed.status, 200);
+  const response = await changed.json();
+  assert.equal(response.model, 'ollama/qwen3:8b');
+  assert.equal(response.providerModel.capabilities.tools, true);
+  const secretAttempt = await fetch(baseUrl + '/agents/agent-a/model', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ model: 'ollama/qwen3:8b', apiKey: 'must-not-be-accepted' })
+  });
+  assert.equal(secretAttempt.status, 400);
+  assert.equal((await fetch(baseUrl + '/agents/missing/model', { headers })).status, 404);
+  system.resolveProviderModel = () => { throw new Error('Model is not configured'); };
+  const unknown = await fetch(baseUrl + '/agents/agent-a/model', {
+    method: 'PUT', headers, body: JSON.stringify({ model: 'ollama/not-configured' })
+  });
+  assert.equal(unknown.status, 400);
 });

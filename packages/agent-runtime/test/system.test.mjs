@@ -758,3 +758,50 @@ test('startup rejects persisted specialist tool grants that exceed the assigned 
   await restored.close();
   await fs.rm(dataDir, { recursive: true, force: true });
 });
+
+
+test('configured local provider powers a per-agent turn without a paid API key', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-ollama-'));
+  const desktop = await fakeDesktopManager(t);
+  const seen = [];
+  const system = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN,
+    defaultModel: 'ollama/qwen3:8b',
+    providers: {
+      ollama: { models: [{
+        id: 'qwen3:8b', contextWindow: 32768,
+        capabilities: { tools: true, vision: false, streaming: false }
+      }] }
+    },
+    providerFetch: async (url, init) => {
+      seen.push({ url: String(url), init });
+      if (init.method === 'GET') {
+        return new Response(JSON.stringify({ models: [{ name: 'qwen3:8b' }] }), { headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'local Ollama response' } }],
+        usage: { prompt_tokens: 11, completion_tokens: 5 }
+      }), { headers: { 'content-type': 'application/json' } });
+    }
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const created = await system.registerAgent('agent-local-provider', {
+    role: 'developer', model: 'ollama/qwen3:8b'
+  });
+  assert.equal(created.config.model, 'ollama/qwen3:8b');
+  assert.equal(system.listProviders().find((item) => item.id === 'ollama').configured, true);
+  assert.equal((await system.healthCheckProvider('ollama')).status, 'healthy');
+  const result = await system.runTurn({
+    agentId: 'agent-local-provider', taskId: 'ollama-provider-task', input: 'Say hello.'
+  });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'local Ollama response');
+  assert.equal(seen[0].url, 'http://127.0.0.1:11434/api/tags');
+  assert.equal(seen[1].url, 'http://127.0.0.1:11434/v1/chat/completions');
+  assert.equal(seen[1].init.headers.authorization, undefined);
+  const task = await system.getTask('agent-local-provider', 'ollama-provider-task');
+  assert.ok(task.events.some((event) => event.type === 'model.usage'));
+});

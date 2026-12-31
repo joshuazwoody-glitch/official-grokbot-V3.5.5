@@ -111,10 +111,9 @@ export function createAgentRuntime(options = {}) {
     try { await onEvent(event); } catch { /* observability must not change tool authorization or execution */ }
     if (event?.agentId && event?.taskId && typeof store.updateTask === 'function') {
       try {
-        await store.updateTask(event.agentId, event.taskId, {
-          heartbeatAt: event.at ?? new Date().toISOString(),
-          event
-        });
+        const patch = { heartbeatAt: event.at ?? new Date().toISOString() };
+        if (event.type !== 'model.delta') patch.event = event;
+        await store.updateTask(event.agentId, event.taskId, patch);
       } catch { /* a heartbeat must never mask the model/tool result */ }
     }
   }
@@ -162,7 +161,10 @@ export function createAgentRuntime(options = {}) {
           instructions: safeAgentPrompt(agentId, configuredPrompt),
           input: history,
           tools,
-          signal: request.signal
+          signal: request.signal,
+          onDelta: async (delta) => emit({
+            type: 'model.delta', agentId, taskId, ...delta, at: new Date().toISOString()
+          })
         });
         if (!response || !Array.isArray(response.output)) {
           throw new Error('Model adapter returned an invalid Responses API result');

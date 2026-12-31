@@ -32,8 +32,8 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 
 ## In progress
 
-- Expand model-provider routing, configuration, health checks, per-agent model selection and safe fallback policies.
-- Build the real dashboard on top of the authenticated runtime-host APIs.
+- Validate the new ten-provider router, Anthropic/OpenAI-compatible protocol paths, local Ollama, streaming, per-agent model selection, usage accounting and safe transient failover in full CI.
+- Build the connected dashboard on the authenticated runtime-host APIs (provider and per-agent model routes have now been added to the current provider candidate).
 - Run the desktop manager on a real Windows/Docker host and connect with a browser to the noVNC viewer.
 - Verify two-desktop isolation, persistent home files, stop/start, manager restart and independent delete on the target host.
 
@@ -42,8 +42,8 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 - Full database-backed tool catalog, SQLite transaction model, multi-process coordination, log rotation/retention, marketplace, and dashboard Tools/MCP screens. The current JSONL store is a single-process local adapter.
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
-- Clipboard/window tools, dashboard UI, provider expansion and Windows packaging remain unfinished. Terminal execution code and tests are committed on the feature branch, but completion is conditional on the current candidate's full CI run. Terminal network egress is not allowlisted and the workspace does not yet have a hard disk quota.
-- Full general-purpose task DAG scheduling, worker-to-worker messaging, approved artifact exchange, durable scheduler/lease service, intelligent retries after side effects, durable agent memory, provider routing beyond the initial adapter, dashboard, and Windows packaging/updater.
+- Clipboard/window tools, connected dashboard UI and Windows packaging remain unfinished. Terminal network egress is not allowlisted and the workspace does not yet have a hard disk quota.
+- Full general-purpose task DAG scheduling, worker-to-worker messaging, approved artifact exchange, durable scheduler/lease service, durable agent memory, connected dashboard, security hardening of network egress and workspace quotas, and Windows packaging/updater.
 
 ## Verification rule
 
@@ -56,3 +56,16 @@ Run [52986463525](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 Earlier verification also includes run [52818373561](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52818373561), commit 905154c1fc3180b5d8610ccb1cb70e77074fd987, completed successfully. Desktop manager, tool registry, agent-runtime unit tests, system integration tests, runtime host, MCP supervisor, Docker image build and expanded desktop/browser smoke all passed. The system integration test verifies a model tool call writes a file to the agent-owned workspace, then reads and searches it through the authorized registry.
 
 The follow-up search-hardening revision cb67008fd52cbfc314353ab44307d6fb3eb41272 caps workspace search at 100 directories, 500 files, 50 matches, depth 5 and 300 entries per directory, and adds an in-container search smoke. Its CI verification is pending.
+
+
+## Provider candidate (2026-12-31; CI pending)
+
+The current implementation candidate adds:
+- Provider IDs for OpenAI, Anthropic, Google Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and Ollama.
+- OpenAI-compatible Chat Completions adapters for nine providers and a native Anthropic Messages adapter.
+- Explicit per-model context window, output token limit, tool, vision and streaming metadata. Capability flags default to false; configured models are never assumed to support features.
+- Per-agent model selection through the existing persistent agent `model` field, provider health checks, provider metadata endpoints, streaming delta callbacks, token/cost reporting where usage/pricing is available, and transient-only capability-compatible fallback.
+- Environment-only API keys and loopback-only default Ollama HTTP. API keys are not accepted in JSON provider configuration or agent settings.
+- Protocol unit tests for all provider routes, Ollama keyless execution, image/tool history conversion, model capability gates, Anthropic and OpenAI-compatible streaming, retries, fallback and secret redaction.
+
+The provider code is not marked complete until its full Actions workflow passes. A successful mock-based provider test verifies request/response mapping, not credentials or real vendor uptime.

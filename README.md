@@ -11,7 +11,7 @@ The Phase 0 architecture and donor audit are documented on the feature branch. G
 1. Phase 0 — repository audit, architecture, security model, and implementation decisions.
 2. Desktop POC — a local Docker-managed Linux GUI desktop with browser viewing through noVNC.
 3. Universal tool runtime — registry, schema validation, permissions, approvals, execution tracing, and MCP client support.
-4. Agent runtime — initial role-aware coordinator and bounded specialist delegation are implemented; full DAG scheduling, provider routing, persistent memory and shared artifacts remain in progress.
+4. Agent runtime — role-aware coordinator and bounded specialist delegation are implemented; multi-provider routing is being integrated and validated; full DAG scheduling, persistent memory and shared artifacts remain in progress.
 5. Dashboard and Windows packaging.
 
 The desktop/browser POC is a trusted-local development prototype, not a hardened multi-tenant or hostile-code execution boundary. Review [SECURITY.md](SECURITY.md) before using it.
@@ -27,6 +27,10 @@ The desktop/browser POC is a trusted-local development prototype, not a hardened
 ## Desktop POC
 
 See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desktop-manager/), and the [POC runbook](docs/POC_ACCEPTANCE.md). The desktop tools support create/list/start/stop/delete, agent-scoped screenshots and click/type/key actions through the registry. Browser tools expose tabs, DOM inspection and screenshots; navigation/click/fill are opt-in and approval-gated.
+
+## Model providers
+
+GrokBot has an optional multi-provider router for OpenAI, Anthropic, Google Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and local Ollama. Configure model IDs and explicit context/tool/vision/streaming metadata with `GROKBOT_PROVIDER_CONFIG`, select a default with `GROKBOT_DEFAULT_MODEL`, and optionally set compatible failover models with `GROKBOT_FALLBACK_MODELS`. API keys are read from provider-specific environment variables and are not accepted in the JSON provider configuration or returned by provider-list APIs. Ollama uses loopback HTTP by default and requires no cloud key. See [provider configuration](docs/PROVIDERS.md). Provider routing and host integration are under CI validation; do not assume a provider/model capability unless its metadata is configured.
 
 ## Architecture and engineering records
 

@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "test:unit": "node --test test/agent-store.test.mjs test/responses-model.test.mjs test/runtime.test.mjs test/desktop-adapter.test.mjs test/browser-adapter.test.mjs test/filesystem-adapter.test.mjs test/terminal-adapter.test.mjs test/orchestrator.test.mjs",
+    "test:unit": "node --test test/agent-store.test.mjs test/responses-model.test.mjs test/runtime.test.mjs test/desktop-adapter.test.mjs test/browser-adapter.test.mjs test/filesystem-adapter.test.mjs test/terminal-adapter.test.mjs test/orchestrator.test.mjs test/provider-manager.test.mjs",
     "test:system": "node --test test/system.test.mjs"
   },
   "engines": {

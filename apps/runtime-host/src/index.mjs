@@ -117,7 +117,7 @@ export function createRuntimeHost(options = {}) {
         if (!allowedOrigins.has(origin)) fail(403, 'Origin is not allowed');
         response.setHeader('access-control-allow-origin', origin);
         response.setHeader('vary', 'Origin');
-        response.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+        response.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
         response.setHeader('access-control-allow-headers', 'Authorization, Content-Type');
         response.setHeader('access-control-max-age', '600');
         if (request.method === 'OPTIONS') {
@@ -128,6 +128,15 @@ export function createRuntimeHost(options = {}) {
       }
       if (!authorized(request, token)) fail(401, 'Bearer token required');
 
+      if (request.method === 'GET' && url.pathname === '/providers') {
+        if (typeof system.listProviders !== 'function') fail(501, 'Provider manager is unavailable');
+        return sendJson(response, 200, { providers: system.listProviders() });
+      }
+      const providerHealthParams = routeParams(url.pathname, /^\/providers\/([^/]+)\/health$/);
+      if (request.method === 'POST' && providerHealthParams) {
+        if (typeof system.healthCheckProvider !== 'function') fail(501, 'Provider manager is unavailable');
+        return sendJson(response, 200, { result: await system.healthCheckProvider(providerHealthParams[0]) });
+      }
       if (request.method === 'GET' && url.pathname === '/roles') {
         if (typeof system.listAgentRoles !== 'function') fail(501, 'Agent role profiles are unavailable');
         return sendJson(response, 200, { roles: system.listAgentRoles() });
@@ -151,6 +160,36 @@ export function createRuntimeHost(options = {}) {
         requireOnlyKeys(body, ['agentId', 'config']);
         if (typeof body.agentId !== 'string') fail(400, 'agentId is required');
         return sendJson(response, 201, await system.registerAgent(body.agentId, body.config ?? {}));
+      }
+
+      const agentModelParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/model$/);
+      if (request.method === 'GET' && agentModelParams) {
+        const config = await system.getAgentConfig(agentModelParams[0]);
+        if (!config) fail(404, 'Agent not found');
+        return sendJson(response, 200, { agentId: agentModelParams[0], model: config.model ?? null });
+      }
+      if (request.method === 'PUT' && agentModelParams) {
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['model']);
+        if (typeof body.model !== 'string' || !body.model.trim() || body.model.length > 384) {
+          fail(400, 'model must be a non-empty provider/model-id string');
+        }
+        const existing = await system.getAgentConfig(agentModelParams[0]);
+        if (!existing) fail(404, 'Agent not found');
+        let providerModel = null;
+        try {
+          if (typeof system.resolveProviderModel === 'function') {
+            providerModel = system.resolveProviderModel(body.model);
+          }
+          const updated = await system.registerAgent(agentModelParams[0], { ...existing, model: body.model });
+          return sendJson(response, 200, {
+            agentId: agentModelParams[0],
+            model: updated.config.model,
+            providerModel
+          });
+        } catch (error) {
+          fail(400, String(error?.message ?? error).slice(0, 400));
+        }
       }
 
       const agentConfigParams = routeParams(url.pathname, /^\/agents\/([^/]+)$/);
