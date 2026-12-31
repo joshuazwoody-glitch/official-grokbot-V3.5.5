@@ -93,6 +93,7 @@ export function createAgentOrchestrator(options = {}) {
   const activeCoordinators = new Map();
   const activeWorkers = new Map();
   const activeTasks = new Map();
+  const activeParentReservations = new Map();
   const parentDelegations = new Map();
   let globalActive = 0;
   let registered = false;
@@ -169,15 +170,38 @@ export function createAgentOrchestrator(options = {}) {
     }
     if (signal?.aborted) throw new Error('Delegation cancelled before specialist started');
 
-    await emitParent(coordinatorAgentId, parentTaskId, {
-      type: 'delegation.started', role: input.role, targetAgentId: input.targetAgentId, dependsOn: dependencies
-    });
+    // Re-read the parent after candidate validation (which awaits) and reserve
+    // its child budget synchronously before writing or starting a worker.
+    const parentKey = coordinatorAgentId + ':' + parentTaskId;
+    const latestParent = await store.getTask(coordinatorAgentId, parentTaskId);
+    if (!latestParent || latestParent.status !== 'running' || latestParent.parentTask) {
+      throw new Error('Delegation parent is no longer active');
+    }
+    const persistedChildCount = (latestParent.events ?? []).filter((event) => event?.type === 'delegation.started').length;
+    if (persistedChildCount + countActive(activeParentReservations, parentKey) >= MAX_CHILD_TASKS) {
+      throw new Error('Parent task reached its four-child delegation budget');
+    }
+    changeCount(activeParentReservations, parentKey, 1);
+    try {
+      await emitParent(coordinatorAgentId, parentTaskId, {
+        type: 'delegation.started', role: input.role, targetAgentId: input.targetAgentId, dependsOn: dependencies
+      });
 
-    let lastFailure = null;
-    let attemptsUsed = 0;
-    for (let index = 0; index < maxAttempts; index++) {
-      const workerAgentId = candidates[index];
-      if (countActive(activeWorkers, workerAgentId) >= MAX_PER_WORKER) {
+      let lastFailure = null;
+      let attemptsUsed = 0;
+      for (let index = 0; index < maxAttempts; index++) {
+        if (countActive(activeCoordinators, coordinatorAgentId) >= MAX_PER_COORDINATOR || globalActive >= MAX_GLOBAL_ACTIVE) {
+          const message = countActive(activeCoordinators, coordinatorAgentId) >= MAX_PER_COORDINATOR
+            ? 'Coordinator already has two active specialist tasks'
+            : 'The orchestration system reached its active task limit';
+          lastFailure = { status: 'busy', agentId: coordinatorAgentId, message };
+          await emitParent(coordinatorAgentId, parentTaskId, {
+            type: 'delegation.failed', role: input.role, status: 'busy', message
+          });
+          break;
+        }
+        const workerAgentId = candidates[index];
+        if (countActive(activeWorkers, workerAgentId) >= MAX_PER_WORKER) {
         lastFailure = { status: 'busy', agentId: workerAgentId, message: 'Specialist already has an active task' };
         continue;
       }
@@ -258,14 +282,17 @@ export function createAgentOrchestrator(options = {}) {
       if (!['failed', 'interrupted'].includes(failure.status)) break;
     }
 
-    return {
-      ok: false, status: lastFailure?.status ?? 'failed', role: input.role,
-      failedAgentId: lastFailure?.workerAgentId ?? lastFailure?.agentId ?? null,
-      failedTaskId: lastFailure?.workerTaskId ?? null,
-      parentAgentId: coordinatorAgentId, parentTaskId,
-      error: lastFailure?.message ?? 'No eligible specialist was available',
-      attempts: attemptsUsed
-    };
+      return {
+        ok: false, status: lastFailure?.status ?? 'failed', role: input.role,
+        failedAgentId: lastFailure?.workerTaskId ? lastFailure.workerAgentId : (lastFailure?.agentId ?? null),
+        failedTaskId: lastFailure?.workerTaskId ?? null,
+        parentAgentId: coordinatorAgentId, parentTaskId,
+        error: lastFailure?.message ?? 'No eligible specialist was available',
+        attempts: attemptsUsed
+      };
+    } finally {
+      changeCount(activeParentReservations, parentKey, -1);
+    }
   }
 
   function register() {

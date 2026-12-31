@@ -306,3 +306,51 @@ test('manual delegation is denied after the central registry grant is revoked', 
     role: 'developer', targetAgentId: 'developer-a', task: 'Attempt a revoked delegation'
   }), /central authorization registry/);
 });
+
+test('simultaneous coordinator delegations reserve capacity before starting workers', async (t) => {
+  let store;
+  let startedCount = 0;
+  let resolveTwoStarted;
+  const twoStarted = new Promise((resolve) => { resolveTwoStarted = resolve; });
+  let releaseWorkers;
+  const workerGate = new Promise((resolve) => { releaseWorkers = resolve; });
+  const setupResult = await setup(t, async (request) => {
+    await store.createTask({
+      agentId: request.agentId, taskId: request.taskId, input: request.input,
+      parentTask: request.parentTask, dependencies: request.dependencies,
+      assignedRole: request.assignedRole, attempt: request.attempt, maxAttempts: request.maxAttempts
+    });
+    startedCount++;
+    if (startedCount === 2) resolveTwoStarted();
+    await workerGate;
+    await store.updateTask(request.agentId, request.taskId, {
+      status: 'completed', output: 'finished', toolCalls: 0, finishedAt: new Date().toISOString()
+    });
+    return { ok: true, status: 'completed', output: 'finished', toolCalls: 0 };
+  });
+  ({ store } = setupResult);
+  const { registry } = setupResult;
+  await createParent(store);
+
+  const inputs = [
+    { role: 'developer', targetAgentId: 'developer-a', task: 'Implement component A' },
+    { role: 'researcher', targetAgentId: 'researcher-a', task: 'Research component B' },
+    { role: 'tester', targetAgentId: 'tester-a', task: 'Test component C' }
+  ];
+  const calls = inputs.map((input) => registry.invoke({
+    toolId: 'agent.delegate', version: '1.0.0', agentId: 'quinn',
+    taskId: 'root-task-1', input
+  }));
+  let timer;
+  await Promise.race([
+    twoStarted,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Two workers did not start')), 3000); })
+  ]);
+  clearTimeout(timer);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(startedCount, 2, 'the third simultaneous delegation must not exceed the coordinator limit');
+  releaseWorkers();
+  const results = await Promise.all(calls);
+  assert.equal(results.filter((result) => result.ok && result.data?.ok).length, 2);
+  assert.equal(results.filter((result) => result.ok && result.data?.status === 'busy').length, 1);
+});
