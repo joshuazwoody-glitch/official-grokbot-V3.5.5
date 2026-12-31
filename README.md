@@ -32,6 +32,10 @@ See [the desktop runtime](runtimes/docker-desktop/), [the manager API](apps/desk
 
 GrokBot has an optional multi-provider router for OpenAI, Anthropic, Google Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and local Ollama. Configure model IDs and explicit context/tool/vision/streaming metadata with `GROKBOT_PROVIDER_CONFIG`, select a default with `GROKBOT_DEFAULT_MODEL`, and optionally set compatible failover models with `GROKBOT_FALLBACK_MODELS`. API keys are read from provider-specific environment variables and are not accepted in the JSON provider configuration or returned by provider-list APIs. Ollama uses loopback HTTP by default and requires no cloud key. See [provider configuration](docs/PROVIDERS.md). Provider routing and host integration are under CI validation; do not assume a provider/model capability unless its metadata is configured.
 
+## Connected dashboard
+
+Start the runtime host with `npm run host:start` after setting `GROKBOT_RUNTIME_TOKEN` in `.env`, then open `http://127.0.0.1:8891/dashboard`. The dashboard is served by the same loopback runtime host as the management API. Enter the runtime bearer token in the connection panel; it is kept in the current tab's session storage and is not embedded in the page. The dashboard uses a strict same-origin Content Security Policy. All agent, task, provider, MCP, approval, tool and workspace operations call authenticated runtime-host endpoints. Filesystem and terminal actions are invoked through the agent's assigned tools in the central registry, not through a raw filesystem or shell route. The dashboard can create agents, run turns, open an agent-owned noVNC viewer, manage model selection and health, inspect tasks/artifacts, assign/revoke tools, manage MCP servers and resolve approvals. It is a local control panel, not a remote multi-user UI.
+
 ## Architecture and engineering records
 
 - [Architecture](docs/ARCHITECTURE.md)
@@ -45,7 +49,7 @@ GrokBot has an optional multi-provider router for OpenAI, Anthropic, Google Gemi
 
 ## Development
 
-Requirements for the desktop POC: Node.js >=22.22.3 and Docker with a working Linux-container backend. In the repository root, copy .env.example to .env and replace the placeholder bearer token with a randomly generated secret. Set GROKBOT_ALLOWED_ORIGINS only to exact dashboard origins you control. GROKBOT_BROWSER_ALLOWED_HOSTS is empty by default; add exact public hostnames only when the agent needs browser access.
+Requirements for the desktop POC: Node.js >=22.22.3 and Docker with a working Linux-container backend. In the repository root, copy .env.example to .env and replace both the desktop and runtime-host placeholder bearer tokens with separate randomly generated secrets. Set GROKBOT_ALLOWED_ORIGINS only to exact dashboard origins you control. GROKBOT_BROWSER_ALLOWED_HOSTS is empty by default; add exact public hostnames only when the agent needs browser access.
 
 ```powershell
 npm run desktop:test

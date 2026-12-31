@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -6,6 +7,20 @@ import { createGrokBotSystem } from '../../../packages/agent-runtime/src/system.
 
 const LOOPBACK = new Set(['127.0.0.1', '::1']);
 const MAX_BODY_BYTES = 64 * 1024;
+const DASHBOARD_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dashboard');
+const DASHBOARD_ASSETS = new Map([
+  ['/dashboard', { file: path.join(DASHBOARD_ROOT, 'index.html'), type: 'text/html; charset=utf-8' }],
+  ['/dashboard.js', { file: path.join(DASHBOARD_ROOT, 'app.js'), type: 'text/javascript; charset=utf-8' }],
+  ['/dashboard.css', { file: path.join(DASHBOARD_ROOT, 'style.css'), type: 'text/css; charset=utf-8' }]
+]);
+const DASHBOARD_SECURITY_HEADERS = {
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff'
+};
 
 function sendJson(response, status, body, extraHeaders = {}) {
   const payload = JSON.stringify(body);
@@ -112,6 +127,18 @@ export function createRuntimeHost(options = {}) {
         return sendJson(response, 200, { ok: true, service: 'grokbot-runtime-host', version: 1 });
       }
 
+      const dashboardAsset = DASHBOARD_ASSETS.get(url.pathname);
+      if (request.method === 'GET' && dashboardAsset) {
+        const body = await readFile(dashboardAsset.file);
+        response.writeHead(200, {
+          ...DASHBOARD_SECURITY_HEADERS,
+          'content-type': dashboardAsset.type,
+          'content-length': body.length
+        });
+        response.end(body);
+        return;
+      }
+
       const origin = request.headers.origin;
       if (origin) {
         if (!allowedOrigins.has(origin)) fail(403, 'Origin is not allowed');
@@ -216,6 +243,11 @@ export function createRuntimeHost(options = {}) {
         if (!removed) fail(404, 'MCP server not found');
         return sendJson(response, 200, { ok: true, removed: true });
       }
+      const mcpHealthParams = routeParams(url.pathname, /^\/mcp\/servers\/([^/]+)\/agents\/([^/]+)\/health$/);
+      if (request.method === 'GET' && mcpHealthParams) {
+        if (typeof system.mcpHealth !== 'function') fail(501, 'MCP health is unavailable');
+        return sendJson(response, 200, { health: await system.mcpHealth(mcpHealthParams[0], mcpHealthParams[1]) });
+      }
       const reconnectMcpParams = routeParams(url.pathname, /^\/mcp\/servers\/([^/]+)\/agents\/([^/]+)\/reconnect$/);
       if (request.method === 'POST' && reconnectMcpParams) {
         const result = await system.reconnectMcpServer(reconnectMcpParams[0], reconnectMcpParams[1]);
@@ -257,6 +289,19 @@ export function createRuntimeHost(options = {}) {
         return sendJson(response, 200, { desktop });
       }
 
+      const delegationStartParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/delegations\/start$/);
+      if (request.method === 'POST' && delegationStartParams) {
+        if (typeof system.startDelegationTask !== 'function') fail(501, 'Asynchronous delegation is unavailable');
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['role', 'targetAgentId', 'task', 'dependsOn', 'fallbackAgentIds', 'maxAttempts']);
+        if (typeof body.role !== 'string' || typeof body.targetAgentId !== 'string' ||
+            typeof body.task !== 'string' || !body.task.trim()) {
+          fail(400, 'role, targetAgentId and non-empty task are required');
+        }
+        const result = await system.startDelegationTask(delegationStartParams[0], body);
+        return sendJson(response, 202, { result });
+      }
+
       const delegationCancelParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/delegations\/([^/]+)\/cancel$/);
       if (request.method === 'POST' && delegationCancelParams) {
         if (typeof system.cancelDelegation !== 'function') fail(501, 'Delegation cancellation is unavailable');
@@ -275,6 +320,22 @@ export function createRuntimeHost(options = {}) {
         }
         const result = await system.delegateTask(delegationParams[0], body);
         return sendJson(response, result.ok ? 200 : 409, { result });
+      }
+
+      const invokeToolParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/tools\/([^/]+)\/invoke$/);
+      if (request.method === 'POST' && invokeToolParams) {
+        if (typeof system.invokeTool !== 'function') fail(501, 'Registry tool invocation is unavailable');
+        const body = await readJson(request);
+        requireOnlyKeys(body, ['input', 'taskId']);
+        if (!body.input || typeof body.input !== 'object' || Array.isArray(body.input)) {
+          fail(400, 'input must be a JSON object');
+        }
+        if (body.taskId !== undefined && (typeof body.taskId !== 'string' || body.taskId.length > 128)) {
+          fail(400, 'taskId must be a string no longer than 128 characters');
+        }
+        const result = await system.invokeTool(invokeToolParams[0], invokeToolParams[1], body.input,
+          body.taskId ? { taskId: body.taskId } : {});
+        return sendJson(response, result.ok ? 200 : (result.error?.code === 'TOOL_UNAUTHORIZED' ? 403 : 409), { result });
       }
 
       const turnParams = routeParams(url.pathname, /^\/agents\/([^/]+)\/turn$/);

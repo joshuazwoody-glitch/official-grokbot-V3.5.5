@@ -93,6 +93,7 @@ export function createAgentOrchestrator(options = {}) {
   const activeCoordinators = new Map();
   const activeWorkers = new Map();
   const activeTasks = new Map();
+  const parentDelegations = new Map();
   let globalActive = 0;
   let registered = false;
 
@@ -305,7 +306,67 @@ export function createAgentOrchestrator(options = {}) {
     }
   }
 
+  async function startDelegationFromUser(coordinatorAgentId, input, delegateOptions = {}) {
+    if (typeof coordinatorAgentId !== 'string' || !AGENT_ID.test(coordinatorAgentId)) {
+      throw new TypeError('Invalid coordinator agent ID');
+    }
+    const coordinator = await getAgentConfig(coordinatorAgentId);
+    if (!coordinator || coordinator.role !== 'coordinator' || coordinator.allowDelegation !== true) {
+      throw new Error('Only an enabled coordinator agent may delegate work');
+    }
+    if (!registry.discover(coordinatorAgentId).some((tool) => tool.id === 'agent.delegate')) {
+      throw new Error('The central authorization registry has not granted agent.delegate to this coordinator');
+    }
+    const parentTaskId = createId();
+    if (typeof parentTaskId !== 'string' || !TASK_ID.test(parentTaskId)) {
+      throw new Error('Task ID generator returned an invalid ID');
+    }
+    const startedAt = new Date().toISOString();
+    await store.createTask({
+      agentId: coordinatorAgentId, taskId: parentTaskId,
+      input: 'Manual delegation: ' + String(input?.task ?? '').slice(0, 4000),
+      status: 'running', startedAt, assignedRole: 'coordinator'
+    });
+    const controller = new AbortController();
+    const abortFromCaller = () => controller.abort(delegateOptions.signal?.reason ?? new Error('Delegation cancelled by caller'));
+    if (delegateOptions.signal?.aborted) abortFromCaller();
+    else delegateOptions.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    parentDelegations.set(parentTaskId, { coordinatorAgentId, controller });
+    const completion = (async () => {
+      try {
+        const result = await invoke(coordinatorAgentId, parentTaskId, input, controller.signal);
+        const status = result.ok ? 'completed' : result.status === 'cancelled' ? 'cancelled' : 'failed';
+        await store.updateTask(coordinatorAgentId, parentTaskId, {
+          status,
+          output: JSON.stringify(result).slice(0, 12000),
+          error: result.ok ? null : result.error,
+          finishedAt: new Date().toISOString()
+        });
+      } catch (error) {
+        await store.updateTask(coordinatorAgentId, parentTaskId, {
+          status: controller.signal.aborted ? 'cancelled' : 'failed',
+          error: String(error?.message ?? error).slice(0, 1000),
+          finishedAt: new Date().toISOString()
+        });
+      } finally {
+        delegateOptions.signal?.removeEventListener('abort', abortFromCaller);
+        parentDelegations.delete(parentTaskId);
+      }
+    })();
+    completion.catch(() => {});
+    return {
+      ok: true, status: 'running', role: input?.role ?? null,
+      parentAgentId: coordinatorAgentId, parentTaskId
+    };
+  }
+
   function cancel(coordinatorAgentId, workerTaskId) {
+    const parent = parentDelegations.get(workerTaskId);
+    if (parent) {
+      if (parent.coordinatorAgentId !== coordinatorAgentId) return false;
+      parent.controller.abort(new Error('Delegation cancelled by the user'));
+      return true;
+    }
     const task = activeTasks.get(workerTaskId);
     if (!task || task.coordinatorAgentId !== coordinatorAgentId) return false;
     task.controller.abort(new Error('Delegation cancelled by the user'));
@@ -341,5 +402,5 @@ export function createAgentOrchestrator(options = {}) {
     return { stalled };
   }
 
-  return { register, assignAgent, invoke, delegateFromUser, cancel, reconcileStalledTasks };
+  return { register, assignAgent, invoke, delegateFromUser, startDelegationFromUser, cancel, reconcileStalledTasks };
 }

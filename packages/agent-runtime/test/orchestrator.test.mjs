@@ -100,6 +100,11 @@ test('only coordinator agents discover and execute delegation tools', async (t) 
   assert.equal(child.assignedRole, 'developer');
   const parent = await store.getTask('quinn', 'root-task-1');
   assert.ok(parent.events.some((event) => event.type === 'delegation.completed'));
+  assert.ok(parent.events.some((event) =>
+    event.type === 'delegation.worker.started' &&
+    event.workerAgentId === 'developer-a' &&
+    event.workerTaskId === delegated.data.workerTaskId
+  ));
 });
 
 test('dependencies must refer to completed child tasks in the same parent graph', async (t) => {
@@ -223,6 +228,48 @@ test('delegation cancellation is scoped to the owning coordinator', async (t) =>
   const result = await pending;
   assert.equal(result.ok, false);
   assert.equal(result.status, 'cancelled');
+});
+
+test('async manual delegation returns a durable parent ID immediately and can be cancelled before the child completes', async (t) => {
+  let notifyStarted;
+  const startedPromise = new Promise((resolve) => { notifyStarted = resolve; });
+  const { adapter, store } = await setup(t, (request) => new Promise(async (resolve) => {
+    await store.createTask({
+      agentId: request.agentId, taskId: request.taskId, input: request.input,
+      parentTask: request.parentTask, assignedRole: request.assignedRole,
+      dependencies: request.dependencies, attempt: request.attempt, maxAttempts: request.maxAttempts
+    });
+    notifyStarted(request.taskId);
+    request.signal.addEventListener('abort', async () => {
+      await store.updateTask(request.agentId, request.taskId, {
+        status: 'cancelled', toolCalls: 0, finishedAt: new Date().toISOString()
+      });
+      resolve({ ok: false, status: 'cancelled', toolCalls: 0 });
+    }, { once: true });
+  }));
+  const started = await adapter.startDelegationFromUser('quinn', {
+    role: 'developer', targetAgentId: 'developer-a', task: 'Long-running specialist task'
+  });
+  assert.equal(started.ok, true);
+  assert.equal(started.status, 'running');
+  const parentTaskId = started.parentTaskId;
+  assert.equal((await store.getTask('quinn', parentTaskId)).status, 'running');
+  const childTaskId = await startedPromise;
+  assert.ok(childTaskId);
+  assert.equal(adapter.cancel('other-coordinator', parentTaskId), false);
+  assert.equal(adapter.cancel('quinn', parentTaskId), true);
+
+  let parent;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    parent = await store.getTask('quinn', parentTaskId);
+    if (parent.status !== 'running') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(parent.status, 'cancelled');
+  const startedEvent = parent.events.find((event) =>
+    event.type === 'delegation.worker.started' && event.workerTaskId === childTaskId
+  );
+  assert.ok(startedEvent);
 });
 
 test('stale running tasks are marked stalled and are visible in cross-agent task listings', async (t) => {

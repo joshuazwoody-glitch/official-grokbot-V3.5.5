@@ -33,7 +33,7 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 ## In progress
 
 - Validate the new ten-provider router, Anthropic/OpenAI-compatible protocol paths, local Ollama, streaming, per-agent model selection, usage accounting and safe transient failover in full CI.
-- Build the connected dashboard on the authenticated runtime-host APIs (provider and per-agent model routes have now been added to the current provider candidate).
+- Run the new same-origin dashboard through full host/system CI. It now serves the agent, chat, model/provider, task, tool, MCP, approval, filesystem, terminal and delegation UI from authenticated runtime-host APIs.
 - Run the desktop manager on a real Windows/Docker host and connect with a browser to the noVNC viewer.
 - Verify two-desktop isolation, persistent home files, stop/start, manager restart and independent delete on the target host.
 
@@ -42,7 +42,7 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 - Full database-backed tool catalog, SQLite transaction model, multi-process coordination, log rotation/retention, marketplace, and dashboard Tools/MCP screens. The current JSONL store is a single-process local adapter.
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
-- Clipboard/window tools, connected dashboard UI and Windows packaging remain unfinished. Terminal network egress is not allowlisted and the workspace does not yet have a hard disk quota.
+- Clipboard/window tools and Windows packaging remain unfinished. Dashboard routes and UI are in the current CI candidate, but are not marked complete until full CI passes. Terminal network egress is not allowlisted and the workspace does not yet have a hard disk quota.
 - Full general-purpose task DAG scheduling, worker-to-worker messaging, approved artifact exchange, durable scheduler/lease service, durable agent memory, connected dashboard, security hardening of network egress and workspace quotas, and Windows packaging/updater.
 
 ## Verification rule
@@ -69,3 +69,7 @@ The current implementation candidate adds:
 - Protocol unit tests for all provider routes, Ollama keyless execution, image/tool history conversion, model capability gates, Anthropic and OpenAI-compatible streaming, retries, fallback and secret redaction.
 
 The provider code is not marked complete until its full Actions workflow passes. A successful mock-based provider test verifies request/response mapping, not credentials or real vendor uptime.
+
+## Dashboard candidate (2026-12-31; CI pending)
+
+The runtime host serves `/dashboard`, `/dashboard.js` and `/dashboard.css` from same-origin static files with a strict CSP, no-store and clickjacking protection. The page holds the bearer token only in tab session storage. It exposes live agent creation, chat turns, model/provider health, agent-owned desktop viewer, task/event history, tool grant/revocation, MCP lifecycle/health, approvals, filesystem operations and isolated terminal execution. File and terminal actions use a new host bridge to `system.invokeTool`, which checks `registry.discover(agentId)` and invokes the descriptor through the central registry. The dashboard candidate includes host/static/CSP tests and system filesystem-registry invocation tests. It is not accepted until the full workflow passes.

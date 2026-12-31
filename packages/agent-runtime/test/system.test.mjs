@@ -805,3 +805,33 @@ test('configured local provider powers a per-agent turn without a paid API key',
   const task = await system.getTask('agent-local-provider', 'ollama-provider-task');
   assert.ok(task.events.some((event) => event.type === 'model.usage'));
 });
+
+
+test('dashboard-triggered filesystem operations use the central registry and the requesting agent workspace', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-dashboard-invoke-'));
+  const desktop = await fakeDesktopManager(t);
+  const system = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  await system.registerAgent('agent-system', { role: 'developer' });
+  const write = await system.invokeTool('agent-system', 'filesystem.write', {
+    path: 'src/dashboard-created.mjs', content: 'export const dashboard = true;'
+  }, { taskId: 'dashboard-write-task' });
+  assert.equal(write.ok, true);
+  const read = await system.invokeTool('agent-system', 'filesystem.read', {
+    path: 'src/dashboard-created.mjs'
+  }, { taskId: 'dashboard-read-task' });
+  assert.equal(read.ok, true);
+  assert.equal(read.data.content, 'export const dashboard = true;');
+  assert.ok(desktop.calls.every((call) => call.agent === 'agent-system'));
+  assert.ok(desktop.calls.every((call) => call.auth === 'Bearer ' + TOKEN));
+
+  await assert.rejects(() => system.invokeTool('agent-system', 'browser.navigate', {
+    url: 'https://example.com'
+  }), /not assigned/);
+});

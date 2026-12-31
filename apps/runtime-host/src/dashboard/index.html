@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GrokBot Control Room</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/dashboard" aria-label="GrokBot Control Room">
+      <span class="brand-mark">G</span>
+      <span><strong>GrokBot</strong><small>CONTROL ROOM</small></span>
+    </a>
+    <div class="top-status">
+      <span id="connection-dot" class="status-dot"></span>
+      <span id="connection-label">Disconnected</span>
+      <button id="refresh-all" class="button button-quiet" disabled>Refresh</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="sidebar-label">WORKSPACE</div>
+      <nav id="main-nav" aria-label="Main navigation">
+        <button class="nav-item active" data-view="overview"><span>⌂</span> Overview</button>
+        <button class="nav-item" data-view="agents"><span>◈</span> Agents</button>
+        <button class="nav-item" data-view="workspace"><span>▣</span> Agent workspace</button>
+        <button class="nav-item" data-view="tasks"><span>≋</span> Tasks & history</button>
+        <button class="nav-item" data-view="providers"><span>◎</span> Models & providers</button>
+        <button class="nav-item" data-view="tools"><span>⚙</span> Universal tools</button>
+        <button class="nav-item" data-view="mcp"><span>⇄</span> MCP servers</button>
+        <button class="nav-item" data-view="approvals"><span>◇</span> Approvals</button>
+        <button class="nav-item" data-view="diagnostics"><span>⌁</span> Diagnostics</button>
+        <button class="nav-item" data-view="settings"><span>◌</span> Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-label">SELECTED AGENT</div>
+        <select id="global-agent-select" aria-label="Selected agent" disabled>
+          <option value="">No agent selected</option>
+        </select>
+        <div class="muted tiny">Management actions use the authenticated local runtime API.</div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <section id="connect-panel" class="connect-panel">
+        <div>
+          <p class="eyebrow">LOCAL RUNTIME CONNECTION</p>
+          <h1>Connect to your control plane</h1>
+          <p class="muted">Enter the runtime bearer token from your local <code>.env</code>. It remains in this tab's session storage only.</p>
+        </div>
+        <form id="connect-form" class="connect-form">
+          <label for="runtime-token">Runtime bearer token</label>
+          <div class="input-row">
+            <input id="runtime-token" type="password" autocomplete="current-password" placeholder="GROKBOT_RUNTIME_TOKEN" required>
+            <button class="button button-primary" type="submit">Connect</button>
+          </div>
+          <p id="connect-message" class="form-message" role="status"></p>
+        </form>
+      </section>
+
+      <section id="view-overview" class="view active">
+        <div class="page-heading">
+          <div><p class="eyebrow">SYSTEM</p><h1>Overview</h1><p class="muted">Live status from the runtime host and persistent task store.</p></div>
+        </div>
+        <div class="metric-grid">
+          <article class="metric-card"><span>Agents</span><strong id="metric-agents">—</strong><small>Registered</small></article>
+          <article class="metric-card"><span>Running tasks</span><strong id="metric-running">—</strong><small>Active records</small></article>
+          <article class="metric-card"><span>Pending approvals</span><strong id="metric-approvals">—</strong><small>Waiting for a decision</small></article>
+          <article class="metric-card"><span>Configured providers</span><strong id="metric-providers">—</strong><small>With credentials or local endpoint</small></article>
+        </div>
+        <div class="two-column">
+          <article class="panel"><div class="panel-heading"><h2>Agent fleet</h2><button class="text-button" data-go="agents">Manage agents →</button></div><div id="overview-agents" class="stack-list empty-state">Connect to load registered agents.</div></article>
+          <article class="panel"><div class="panel-heading"><h2>Recent tasks</h2><button class="text-button" data-go="tasks">View history →</button></div><div id="overview-tasks" class="stack-list empty-state">Connect to load task history.</div></article>
+        </div>
+        <article class="panel"><div class="panel-heading"><h2>Runtime health</h2><span id="runtime-health" class="pill">Unknown</span></div><p id="runtime-health-detail" class="muted">Connect to check the local runtime.</p></article>
+      </section>
+
+      <section id="view-agents" class="view">
+        <div class="page-heading"><div><p class="eyebrow">FLEET MANAGEMENT</p><h1>Agents</h1><p class="muted">Create agents with distinct roles and per-agent model selections.</p></div></div>
+        <div class="two-column align-start">
+          <article class="panel">
+            <h2>Create an agent</h2>
+            <form id="create-agent-form" class="form-grid">
+              <label>Agent ID<input id="new-agent-id" required maxlength="64" placeholder="agent-dev-01" pattern="[A-Za-z0-9][A-Za-z0-9._:-]{0,63}"></label>
+              <label>Display name<input id="new-agent-name" maxlength="80" placeholder="Developer One"></label>
+              <label>Role<select id="new-agent-role" required></select></label>
+              <label>Model<select id="new-agent-model"><option value="">Use system default</option></select></label>
+              <button class="button button-primary" type="submit">Create agent</button>
+              <p id="create-agent-message" class="form-message" role="status"></p>
+            </form>
+          </article>
+          <article class="panel"><div class="panel-heading"><h2>Registered agents</h2><button class="button button-quiet" id="refresh-agents">Refresh</button></div><div id="agent-list" class="stack-list empty-state">No agents loaded.</div></article>
+        </div>
+      </section>
+
+      <section id="view-workspace" class="view">
+        <div class="page-heading"><div><p class="eyebrow">AGENT OPERATIONS</p><h1>Agent workspace</h1><p class="muted">Chat with an agent, choose its model, inspect tools and open its isolated desktop.</p></div></div>
+        <div id="workspace-no-agent" class="notice">Select or create an agent to open its workspace.</div>
+        <div id="workspace-content" class="workspace-grid hidden">
+          <div class="workspace-main">
+            <article class="panel">
+              <div class="panel-heading"><div><h2 id="workspace-agent-title">Agent chat</h2><p id="workspace-agent-subtitle" class="muted tiny">—</p></div><button id="open-desktop" class="button button-primary" disabled>Open live desktop ↗</button></div>
+              <div id="chat-transcript" class="chat-transcript"><p class="muted">Task replies will appear here. Existing history is available from Tasks & history.</p></div>
+              <form id="chat-form" class="chat-form">
+                <label class="sr-only" for="chat-input">Message to agent</label>
+                <textarea id="chat-input" rows="3" maxlength="12000" placeholder="Give this agent a task…" required></textarea>
+                <div class="input-row"><span class="muted tiny">Turns are executed by the configured model through the central tool registry.</span><button type="submit" class="button button-primary">Send task</button></div>
+              </form>
+            </article>
+            <article class="panel">
+              <div class="panel-heading"><h2>Task history</h2><button id="refresh-agent-tasks" class="button button-quiet">Refresh</button></div>
+              <div id="agent-task-list" class="stack-list empty-state">No task history.</div>
+            </article>
+          </div>
+          <div class="workspace-side">
+            <article class="panel">
+              <h2>Model selection</h2>
+              <p class="muted tiny">The selected model must be configured and have explicit capability metadata.</p>
+              <form id="agent-model-form" class="form-grid">
+                <label>Provider / model<select id="agent-model-select"></select></label>
+                <button class="button button-secondary" type="submit">Apply model</button>
+                <p id="agent-model-message" class="form-message" role="status"></p>
+              </form>
+            </article>
+            <article class="panel"><div class="panel-heading"><h2>Assigned tools</h2><button id="refresh-agent-tools" class="button button-quiet">Refresh</button></div><div id="agent-tool-list" class="stack-list empty-state">No tools loaded.</div></article>
+            <article class="panel"><h2>Workspace artifacts</h2><p class="muted tiny">Tool results and artifacts produced by this agent.</p><div id="agent-results" class="stack-list empty-state">No tool results.</div></article>
+            <article class="panel">
+              <h2>Files & repository</h2>
+              <p class="muted tiny">Reads, searches, writes and directory creation run through this agent's assigned filesystem tools.</p>
+              <form id="workspace-file-form" class="form-grid">
+                <label>Operation<select id="workspace-file-operation">
+                  <option value="list">List directory</option><option value="read">Read file</option>
+                  <option value="search">Search files</option><option value="write">Write file</option>
+                  <option value="mkdir">Create directory</option>
+                </select></label>
+                <label>Workspace path<input id="workspace-file-path" value="." maxlength="1024" required></label>
+                <label id="workspace-query-label" class="hidden">Search text<input id="workspace-file-query" maxlength="256"></label>
+                <label id="workspace-content-label" class="hidden">File content<textarea id="workspace-file-content" rows="7" maxlength="131072"></textarea></label>
+                <button type="submit" class="button button-primary">Run filesystem operation</button>
+              </form>
+              <pre id="workspace-file-result" class="code-panel">Filesystem output will appear here.</pre>
+            </article>
+            <article class="panel" id="delegation-panel">
+              <h2>Delegate to a specialist</h2>
+              <p class="muted tiny">Available to coordinator-role agents. Specialist delegation is one level deep and centrally authorized.</p>
+              <form id="delegation-form" class="form-grid">
+                <label>Specialist role<select id="delegation-role"></select></label>
+                <label>Target agent<select id="delegation-target"></select></label>
+                <label>Task<textarea id="delegation-task" rows="4" maxlength="12000" placeholder="Describe a bounded specialist task…" required></textarea></label>
+                <button type="submit" class="button button-primary">Delegate task</button>
+                <p id="delegation-message" class="form-message" role="status"></p>
+              </form>
+              <div id="delegation-history" class="stack-list empty-state">No delegated tasks in this parent yet.</div>
+            </article>
+            <article class="panel">
+              <h2>Isolated terminal</h2>
+              <p class="muted tiny">Commands execute inside this agent's own non-root desktop container, never on the runtime host.</p>
+              <form id="terminal-form" class="form-grid">
+                <label>Command<textarea id="terminal-command" rows="4" maxlength="8192" placeholder="git status --short" required></textarea></label>
+                <label>Working directory<input id="terminal-cwd" value="." maxlength="1024"></label>
+                <div class="input-row"><button type="submit" class="button button-primary">Run command</button><button id="terminal-cancel" type="button" class="button button-danger" disabled>Cancel</button></div>
+                <p id="terminal-message" class="form-message" role="status"></p>
+              </form>
+              <pre id="terminal-output" class="code-panel">Terminal output will appear here.</pre>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-tasks" class="view">
+        <div class="page-heading"><div><p class="eyebrow">EXECUTION</p><h1>Tasks & history</h1><p class="muted">Persistent task states, parent/child links and runtime event trails.</p></div><button id="refresh-tasks" class="button button-quiet">Refresh</button></div>
+        <div id="task-list" class="panel stack-list empty-state">No tasks loaded.</div>
+      </section>
+
+      <section id="view-providers" class="view">
+        <div class="page-heading"><div><p class="eyebrow">MODEL INFRASTRUCTURE</p><h1>Models & providers</h1><p class="muted">Provider health and the exact capabilities configured for each model.</p></div><button id="refresh-providers" class="button button-quiet">Refresh</button></div>
+        <div class="notice">API keys are read from environment variables and never shown here. Add or change keys in your local <code>.env</code>, then restart the runtime host. Ollama is local and needs no cloud key.</div>
+        <div id="provider-list" class="provider-grid empty-state">No provider configuration loaded.</div>
+      </section>
+
+      <section id="view-tools" class="view">
+        <div class="page-heading"><div><p class="eyebrow">AUTHORIZATION</p><h1>Universal tools</h1><p class="muted">Discover, grant and revoke tools for the selected agent. Central registry authorization remains authoritative.</p></div><button id="refresh-tools" class="button button-quiet">Refresh</button></div>
+        <div class="notice">Select an agent in the sidebar. Capability-profile tools are assigned by role; explicit custom assignments are managed below.</div>
+        <div class="two-column align-start">
+          <article class="panel"><h2>Grant a tool</h2><form id="grant-tool-form" class="form-grid">
+            <label>Tool ID<input id="grant-tool-id" required placeholder="mcp.server.tool"></label>
+            <label>Scopes<input id="grant-tool-scopes" placeholder="read, execute"></label>
+            <label>Maximum permission<select id="grant-tool-level"><option value="read-only">Read only</option><option value="normal-execution">Normal execution</option><option value="external-communication">External communication</option><option value="sensitive-operation">Sensitive operation</option></select></label>
+            <button class="button button-primary" type="submit">Grant tool</button><p id="grant-tool-message" class="form-message" role="status"></p>
+          </form></article>
+          <article class="panel"><h2>Current tools</h2><div id="tools-page-list" class="stack-list empty-state">Select an agent to view its tool grants.</div></article>
+        </div>
+      </section>
+
+      <section id="view-mcp" class="view">
+        <div class="page-heading"><div><p class="eyebrow">INTEGRATIONS</p><h1>MCP servers</h1><p class="muted">Connect, inspect, reconnect and remove configured MCP servers.</p></div><button id="refresh-mcp" class="button button-quiet">Refresh</button></div>
+        <div class="two-column align-start">
+          <article class="panel"><h2>Connect an MCP server</h2><p class="muted tiny">Paste a complete server configuration accepted by the runtime's MCP supervisor. Secrets should be referenced through the configured secret resolver, not pasted into shared code.</p>
+            <form id="mcp-connect-form" class="form-grid">
+              <label>Server configuration (JSON)<textarea id="mcp-config" rows="10" spellcheck="false" placeholder='{"id":"my-server","transport":"stdio", ...}' required></textarea></label>
+              <button type="submit" class="button button-primary">Connect server</button><p id="mcp-message" class="form-message" role="status"></p>
+            </form>
+          </article>
+          <article class="panel"><h2>Configured servers</h2><div id="mcp-list" class="stack-list empty-state">No MCP servers loaded.</div></article>
+        </div>
+      </section>
+
+      <section id="view-approvals" class="view">
+        <div class="page-heading"><div><p class="eyebrow">HUMAN OVERSIGHT</p><h1>Approvals</h1><p class="muted">Review pending sensitive operations and explicitly approve or deny them.</p></div><button id="refresh-approvals" class="button button-quiet">Refresh</button></div>
+        <div id="approval-list" class="stack-list panel empty-state">No pending approvals.</div>
+      </section>
+
+      <section id="view-diagnostics" class="view">
+        <div class="page-heading"><div><p class="eyebrow">OBSERVABILITY</p><h1>Diagnostics</h1><p class="muted">Runtime health, MCP connections and persisted task events.</p></div><button id="refresh-diagnostics" class="button button-quiet">Refresh</button></div>
+        <div class="two-column">
+          <article class="panel"><h2>Runtime</h2><pre id="diagnostic-runtime" class="code-panel">Not connected.</pre></article>
+          <article class="panel"><h2>MCP health</h2><div id="diagnostic-mcp" class="stack-list empty-state">No MCP health information.</div></article>
+        </div>
+        <article class="panel"><h2>Recent event stream</h2><div id="diagnostic-events" class="stack-list empty-state">No task events.</div></article>
+      </section>
+
+      <section id="view-settings" class="view">
+        <div class="page-heading"><div><p class="eyebrow">CONFIGURATION</p><h1>Settings</h1><p class="muted">Local runtime settings and connection information.</p></div></div>
+        <article class="panel settings-panel">
+          <div><span class="muted tiny">Runtime API origin</span><strong id="runtime-origin">—</strong></div>
+          <div><span class="muted tiny">Authentication</span><strong>Bearer token · session-only in this tab</strong></div>
+          <div><span class="muted tiny">Provider secrets</span><strong>Environment only · not available for display</strong></div>
+          <div><span class="muted tiny">Runtime status</span><strong id="settings-health">Not connected</strong></div>
+          <button id="disconnect" class="button button-danger">Disconnect this tab</button>
+        </article>
+      </section>
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </main>
+  </div>
+</body>
+</html>

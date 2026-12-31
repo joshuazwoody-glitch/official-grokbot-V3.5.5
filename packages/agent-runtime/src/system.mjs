@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { createToolRegistry } from '../../tool-system/src/registry.mjs';
 import { createFileToolStore } from '../../tool-system/src/file-store.mjs';
 import { createMcpSupervisor, createSdkMcpConnectorFactory, validateMcpServerConfig } from '../../mcp-client/src/supervisor.mjs';
@@ -10,6 +11,7 @@ import { createTerminalRegistryAdapter } from './terminal-adapter.mjs';
 import { createAgentRuntime } from './runtime.mjs';
 import { createFileAgentStore } from './agent-store.mjs';
 import { createResponsesApiModel } from './responses-model.mjs';
+import { createProviderManagerModel } from './provider-manager.mjs';
 import { createApprovalBroker } from './approval-broker.mjs';
 import { createAgentOrchestrator } from './orchestrator.mjs';
 import { getAgentRole, resolveRoleCapabilities, assertRoleToolAllowed, AGENT_ROLES } from './agent-roles.mjs';
@@ -488,6 +490,8 @@ export function createGrokBotSystem(options = {}) {
     listAllTasks: (taskOptions) => agentStore.listAllTasks(taskOptions),
     delegateTask: (coordinatorAgentId, input, delegateOptions) =>
       orchestratorAdapter.delegateFromUser(coordinatorAgentId, input, delegateOptions),
+    startDelegationTask: (coordinatorAgentId, input, delegateOptions) =>
+      orchestratorAdapter.startDelegationFromUser(coordinatorAgentId, input, delegateOptions),
     cancelDelegation: (coordinatorAgentId, workerTaskId) =>
       orchestratorAdapter.cancel(coordinatorAgentId, workerTaskId),
     reconcileStalledTasks: (reconcileOptions) =>
@@ -507,6 +511,31 @@ export function createGrokBotSystem(options = {}) {
     getTask: (agentId, taskId) => agentStore.getTask(agentId, taskId),
     getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
     discoverTools: (agentId) => registry.discover(agentId),
+    invokeTool: async (agentId, toolId, input, toolOptions = {}) => {
+      assertAgentId(agentId);
+      if (typeof toolId !== 'string' || !toolId || toolId.length > 256) {
+        throw new TypeError('A valid tool ID is required');
+      }
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new TypeError('Tool input must be a JSON object');
+      }
+      const descriptor = registry.discover(agentId).find((item) => item.id === toolId);
+      if (!descriptor) {
+        const error = new Error('Tool is not assigned to this agent');
+        error.status = 403;
+        throw error;
+      }
+      const taskId = toolOptions.taskId ?? randomUUID();
+      if (typeof taskId !== 'string' || taskId.length > 128) throw new TypeError('Invalid task ID');
+      return registry.invoke({
+        toolId: descriptor.id,
+        version: descriptor.version,
+        agentId,
+        taskId,
+        input,
+        signal: toolOptions.signal
+      });
+    },
     ensureDesktop: (agentId, signal) => desktopAdapter.ensureDesktop(agentId, signal),
     browserAdapter,
     filesystemAdapter,

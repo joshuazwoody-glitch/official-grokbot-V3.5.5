@@ -1,4 +1,5 @@
 import test from 'node:test';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { createRuntimeHost } from '../src/index.mjs';
 
@@ -16,6 +17,9 @@ function fakeSystem() {
       return value;
     },
     discoverTools: (agentId) => [{ id: 'desktop.screenshot', version: '1.0.0', name: 'Screenshot', permissions: { level: 'read-only' } }],
+    invokeTool: async (agentId, toolId, input, options = {}) => ({
+      ok: true, data: { agentId, toolId, input, taskId: options.taskId }
+    }),
     assignTool: async (agentId, assignment) => ({ agentId, ...assignment }),
     revokeTool: async (agentId, toolId) => ({ agentId, toolId }),
     reconnectMcpServer: async (serverId, agentId) => ({ serverId, agentId, status: 'connected' }),
@@ -39,6 +43,11 @@ function fakeSystem() {
       ok: true, status: 'completed', parentAgentId: agentId, workerAgentId: input.targetAgentId,
       workerTaskId: 'child-task-1', role: input.role, output: 'specialist result'
     }),
+    startDelegationTask: async (agentId, input) => ({
+      ok: true, status: 'running', parentAgentId: agentId,
+      parentTaskId: 'parent-task-async-1', role: input.role,
+      targetAgentId: input.targetAgentId
+    }),
     cancelDelegation: (agentId, taskId) => agentId === 'quinn' && taskId === 'child-task-1',
     getTask: async () => null,
     listToolResults: async () => [],
@@ -49,7 +58,7 @@ function fakeSystem() {
     listApprovals: () => approvals,
     resolveApproval: (id, decision) => ({ approvalId: id, decision }),
     ensureDesktop: async (agentId) => ({ id: 'desktop-1', agentId, status: 'running' }),
-    mcpHealth: () => ({ status: 'connected' }),
+    mcpHealth: async (serverId, agentId) => ({ status: 'connected', serverId, agentId }),
     close: async () => {}
   };
 }
@@ -285,4 +294,105 @@ test('per-agent model selection validates the only accepted field and returns ca
     method: 'PUT', headers, body: JSON.stringify({ model: 'ollama/not-configured' })
   });
   assert.equal(unknown.status, 400);
+});
+
+
+test('serves the same-origin dashboard shell and static assets with a strict content policy', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const page = await fetch(baseUrl + '/dashboard');
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type'), /text\/html/);
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.match(page.headers.get('content-security-policy'), /connect-src 'self'/);
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
+  const html = await page.text();
+  assert.match(html, /GrokBot/);
+  assert.match(html, /dashboard\.js/);
+  assert.match(html, /dashboard\.css/);
+  assert.match(html, /workspace-file-form/);
+  assert.match(html, /terminal-form/);
+  assert.match(html, /delegation-form/);
+  assert.doesNotMatch(html, /runtime-host-test-token-with-more-than-32-characters/);
+
+  const script = await fetch(baseUrl + '/dashboard.js');
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get('content-type'), /javascript/);
+  const scriptSource = await script.text();
+  assert.match(scriptSource, /Authorization/);
+  assert.doesNotThrow(() => new vm.Script(scriptSource), 'dashboard JavaScript must parse');
+  assert.match((await fetch(baseUrl + '/dashboard.css')).headers.get('content-type'), /text\/css/);
+
+  // Public assets do not weaken the authentication requirement for management APIs.
+  assert.equal((await fetch(baseUrl + '/providers')).status, 401);
+  assert.equal((await fetch(baseUrl + '/agents')).status, 401);
+});
+
+
+test('dashboard workspace invokes only assigned runtime registry tools through authenticated API', async (t) => {
+  const { baseUrl, system } = await withHost(t);
+  const route = baseUrl + '/agents/agent-a/tools/filesystem.list/invoke';
+  const body = { input: { path: '.' }, taskId: 'dashboard-task-1' };
+  assert.equal((await fetch(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).status, 401);
+  const response = await fetch(route, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  assert.equal(response.status, 200);
+  const result = (await response.json()).result;
+  assert.equal(result.data.agentId, 'agent-a');
+  assert.equal(result.data.toolId, 'filesystem.list');
+  assert.deepEqual(result.data.input, { path: '.' });
+  assert.equal(result.data.taskId, 'dashboard-task-1');
+
+  const extra = await fetch(route, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+    body: JSON.stringify({ ...body, shell: 'rm -rf /' })
+  });
+  assert.equal(extra.status, 400);
+  const invalidInput = await fetch(route, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+    body: JSON.stringify({ input: 'not-an-object' })
+  });
+  assert.equal(invalidInput.status, 400);
+});
+
+
+test('MCP health endpoint is authenticated and scoped to the requested agent', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const url = baseUrl + '/mcp/servers/server-a/agents/agent-a/health';
+  assert.equal((await fetch(url)).status, 401);
+  const response = await fetch(url, { headers: { authorization: 'Bearer ' + TOKEN } });
+  assert.equal(response.status, 200);
+  const health = (await response.json()).health;
+  assert.equal(health.serverId, 'server-a');
+  assert.equal(health.agentId, 'agent-a');
+  assert.equal(health.status, 'connected');
+});
+
+
+test('runtime host starts asynchronous delegation and returns a durable parent task ID', async (t) => {
+  const { baseUrl } = await withHost(t);
+  const headers = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
+  const response = await fetch(baseUrl + '/agents/quinn/delegations/start', {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      role: 'developer', targetAgentId: 'developer-a', task: 'Implement a UI component'
+    })
+  });
+  assert.equal(response.status, 202);
+  const result = (await response.json()).result;
+  assert.equal(result.status, 'running');
+  assert.equal(result.parentTaskId, 'parent-task-async-1');
+
+  const invalid = await fetch(baseUrl + '/agents/quinn/delegations/start', {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      role: 'developer', targetAgentId: 'developer-a', task: 'Do work',
+      unrestricted: true
+    })
+  });
+  assert.equal(invalid.status, 400);
 });
