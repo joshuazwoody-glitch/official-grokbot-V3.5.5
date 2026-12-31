@@ -95,6 +95,11 @@ test('unassigned commands and unsafe workspace paths are rejected before manager
     input: { command: 'cat /etc/passwd', cwd: '../outside' }
   });
   assert.equal(traversal.ok, false);
+  const dotSegment = await registry.invoke({
+    toolId: 'terminal.start', version: '1.0.0', agentId: 'agent-other',
+    input: { command: 'pwd', cwd: 'subdir/./nested' }
+  });
+  assert.equal(dotSegment.ok, false);
   assert.equal(calls.length, 0);
 });
 
