@@ -193,6 +193,17 @@ export function createAgentOrchestrator(options = {}) {
       globalActive++;
       attemptsUsed++;
 
+      // Persist the worker identity before dispatch so dashboards can show
+      // an accurate running child even while the specialist initializes.
+      await emitParent(coordinatorAgentId, parentTaskId, {
+        type: 'delegation.worker.started',
+        role: input.role,
+        workerAgentId,
+        workerTaskId,
+        attempt: index + 1,
+        dependencies
+      });
+
       let result = null;
       let failure = null;
       try {
