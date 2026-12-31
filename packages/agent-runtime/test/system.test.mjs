@@ -564,7 +564,7 @@ test('terminal execution is opt-in, revocable and restored from persistent agent
   await system.registerAgent('agent-system', { allowTerminalExecution: true });
   await system.close();
   const restored = createGrokBotSystem({
-    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+    dataDir, agentStoreBackend: 'file', desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
   });
   const report = await restored.initialize();
   assert.deepEqual(report.restoredAgents, ['agent-system']);
@@ -729,7 +729,7 @@ test('startup rejects persisted specialist tool grants that exceed the assigned 
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-invalid-role-grant-'));
   const desktop = await fakeDesktopManager(t);
   const first = createGrokBotSystem({
-    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+    dataDir, agentStoreBackend: 'file', desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
   });
   await first.registerAgent('agent-researcher', { role: 'researcher' });
   await first.close();

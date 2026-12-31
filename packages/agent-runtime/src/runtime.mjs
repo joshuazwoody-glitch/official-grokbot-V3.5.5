@@ -131,15 +131,21 @@ export function createAgentRuntime(options = {}) {
     let status = 'running';
     let finalText = '';
 
-    await store.createTask({
+    const initialTask = {
       agentId, taskId, input: request.input, status, startedAt,
       parentTask: request.parentTask ?? null,
       dependencies: request.dependencies ?? [],
       assignedRole: request.assignedRole ?? request.agentConfig?.role ?? null,
       attempt: request.attempt ?? 1,
       maxAttempts: request.maxAttempts ?? 1
-    });
-    await store.appendHistory(agentId, [{ role: 'user', content: request.input }]);
+    };
+    const initialHistory = [{ role: 'user', content: request.input }];
+    if (typeof store.createTaskWithHistory === 'function') {
+      await store.createTaskWithHistory(initialTask, agentId, initialHistory);
+    } else {
+      await store.createTask(initialTask);
+      await store.appendHistory(agentId, initialHistory);
+    }
     await emit({ type: 'turn.started', agentId, taskId, at: startedAt });
 
     try {

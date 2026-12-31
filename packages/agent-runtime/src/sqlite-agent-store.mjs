@@ -1,0 +1,463 @@
+import { createHash } from 'node:crypto';
+import { chmod, mkdir, readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { AgentStoreError } from './agent-store.mjs';
+import { createSqliteDatabase, migrationChecksum } from './sqlite-database.mjs';
+
+const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const MCP_SERVER_ID = /^[a-z][a-z0-9-]{1,62}$/;
+const SECRET_FIELD = /(api.?key|token|secret|password|credential|authorization)/i;
+const SCHEMA_SOURCE = 'grokbot-agent-store-v1:agent_configs,agent_histories,mcp_server_configs,tasks,legacy_imports,legacy_import_conflicts';
+
+const MIGRATIONS = [{
+  id: '001_create_agent_store',
+  checksum: migrationChecksum(SCHEMA_SOURCE),
+  up(db) {
+    db.exec(`
+      CREATE TABLE agent_configs (
+        agent_id TEXT PRIMARY KEY NOT NULL,
+        config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE agent_histories (
+        agent_id TEXT PRIMARY KEY NOT NULL,
+        items_json TEXT NOT NULL CHECK (json_valid(items_json)),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE mcp_server_configs (
+        server_id TEXT PRIMARY KEY NOT NULL,
+        config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE tasks (
+        agent_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        status TEXT NOT NULL,
+        record_json TEXT NOT NULL CHECK (json_valid(record_json)),
+        PRIMARY KEY (agent_id, task_id)
+      ) STRICT;
+      CREATE INDEX tasks_started_at_idx ON tasks(started_at DESC, agent_id, task_id);
+      CREATE INDEX tasks_status_idx ON tasks(status, started_at DESC);
+      CREATE TABLE legacy_imports (
+        source_path TEXT PRIMARY KEY NOT NULL,
+        sha256 TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        imported_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE legacy_import_conflicts (
+        id INTEGER PRIMARY KEY,
+        source_path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        raw_json TEXT NOT NULL,
+        detected_at TEXT NOT NULL,
+        UNIQUE(source_path, sha256, reason)
+      ) STRICT;
+    `);
+  }
+}];
+
+function assertId(value, pattern, label) {
+  if (typeof value !== 'string' || !pattern.test(value)) throw new AgentStoreError('INVALID_ID', 'Invalid ' + label);
+}
+function isSecretField(key) {
+  const normalized = String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (normalized.endsWith('secretref')) return false;
+  return SECRET_FIELD.test(key);
+}
+function redactSecrets(value) {
+  if (Array.isArray(value)) return value.map(redactSecrets);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) out[key] = isSecretField(key) ? '[REDACTED]' : redactSecrets(item);
+    return out;
+  }
+  return value;
+}
+function containsRedaction(value) {
+  if (value === '[REDACTED]') return true;
+  if (Array.isArray(value)) return value.some(containsRedaction);
+  if (value && typeof value === 'object') return Object.values(value).some(containsRedaction);
+  return false;
+}
+function pruneOldImages(history, keep = 3) {
+  let images = 0;
+  const out = [...history];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const item = out[i];
+    const content = item?.type === 'function_call_output' ? item.output : item?.role === 'user' ? item.content : null;
+    if (!Array.isArray(content) || !content.some((part) => part?.type === 'input_image')) continue;
+    images++;
+    if (images > keep) {
+      const replaced = content.map((part) => part?.type === 'input_image'
+        ? { type: 'input_text', text: '[older screenshot omitted from persisted history]' } : part);
+      out[i] = item.type === 'function_call_output' ? { ...item, output: replaced } : { ...item, content: replaced };
+    }
+  }
+  return out;
+}
+function parseJson(value, label) {
+  try { return JSON.parse(value); }
+  catch (error) { throw new AgentStoreError('STORE_CORRUPT', label + ' contains invalid JSON: ' + String(error?.message ?? error).slice(0, 200)); }
+}
+function makeTaskRecord(task) {
+  if (!task || typeof task !== 'object' || Array.isArray(task)) throw new TypeError('Task must be an object');
+  assertId(task.agentId, AGENT_ID, 'agent ID');
+  assertId(task.taskId, TASK_ID, 'task ID');
+  const startedAt = task.startedAt ?? new Date().toISOString();
+  let parentTask = null;
+  if (task.parentTask !== undefined && task.parentTask !== null) {
+    assertId(task.parentTask.agentId, AGENT_ID, 'parent agent ID');
+    assertId(task.parentTask.taskId, TASK_ID, 'parent task ID');
+    parentTask = { agentId: task.parentTask.agentId, taskId: task.parentTask.taskId };
+  }
+  const dependencies = task.dependencies ?? [];
+  if (!Array.isArray(dependencies) || dependencies.length > 8) throw new AgentStoreError('INVALID_DEPENDENCIES', 'Tasks may have no more than eight dependencies');
+  const seen = new Set();
+  const safeDependencies = dependencies.map((entry) => {
+    assertId(entry?.agentId, AGENT_ID, 'dependency agent ID');
+    assertId(entry?.taskId, TASK_ID, 'dependency task ID');
+    const key = entry.agentId + ':' + entry.taskId;
+    if (seen.has(key)) throw new AgentStoreError('INVALID_DEPENDENCIES', 'A task dependency cannot be repeated');
+    seen.add(key);
+    return { agentId: entry.agentId, taskId: entry.taskId };
+  });
+  const attempt = task.attempt ?? 1;
+  const maxAttempts = task.maxAttempts ?? 1;
+  if (!Number.isInteger(attempt) || attempt < 1 || attempt > 2 ||
+      !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 2 || attempt > maxAttempts) {
+    throw new AgentStoreError('INVALID_ATTEMPT', 'Task attempts must be bounded to 1-2');
+  }
+  return {
+    agentId: task.agentId, taskId: task.taskId,
+    input: String(task.input ?? '').slice(0, 20_000),
+    status: task.status ?? 'running', toolCalls: 0, startedAt,
+    heartbeatAt: task.heartbeatAt ?? startedAt,
+    assignedRole: typeof task.assignedRole === 'string' ? task.assignedRole : null,
+    parentTask, dependencies: safeDependencies, attempt, maxAttempts, events: []
+  };
+}
+
+export function createSqliteAgentStore(options = {}) {
+  const root = path.resolve(options.dataDir ?? './data/agents');
+  const filename = path.resolve(options.databasePath ?? path.join(root, 'agent-store.sqlite'));
+  const maxHistoryMessages = options.maxHistoryMessages ?? 500;
+  const maxRecordBytes = options.maxRecordBytes ?? 12 * 1024 * 1024;
+  let database = null;
+  let readyPromise = null;
+
+  function assertRecordSize(json) {
+    if (Buffer.byteLength(json, 'utf8') > maxRecordBytes) {
+      throw new AgentStoreError('STORE_RECORD_TOO_LARGE', 'Agent store record exceeds configured size limit');
+    }
+  }
+  function serialize(value) {
+    const json = JSON.stringify(value);
+    assertRecordSize(json);
+    return json;
+  }
+  function insertTask(db, record) {
+    const json = serialize(record);
+    try {
+      db.prepare('INSERT INTO tasks (agent_id, task_id, started_at, status, record_json) VALUES (?, ?, ?, ?, ?)')
+        .run(record.agentId, record.taskId, record.startedAt, record.status, json);
+    } catch (error) {
+      if (/UNIQUE constraint failed|PRIMARY KEY/i.test(String(error?.message))) {
+        throw new AgentStoreError('TASK_EXISTS', 'Task ID already exists for this agent');
+      }
+      throw error;
+    }
+    return record;
+  }
+  function appendHistoryInTransaction(db, agentId, items) {
+    const row = db.prepare('SELECT items_json FROM agent_histories WHERE agent_id = ?').get(agentId);
+    const existing = row ? parseJson(row.items_json, 'Agent history') : [];
+    if (!Array.isArray(existing)) throw new AgentStoreError('STORE_CORRUPT', 'Agent history must be an array');
+    const next = pruneOldImages([...existing, ...items]).slice(-maxHistoryMessages);
+    const json = serialize(next);
+    db.prepare(`INSERT INTO agent_histories (agent_id, items_json, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(agent_id) DO UPDATE SET items_json=excluded.items_json, updated_at=excluded.updated_at`)
+      .run(agentId, json, new Date().toISOString());
+    return next.length;
+  }
+
+  async function initialize() {
+    if (readyPromise) return readyPromise;
+    const attempt = (async () => {
+      await mkdir(root, { recursive: true, mode: 0o700 });
+      await chmod(root, 0o700);
+      database = await createSqliteDatabase({ filename, busyTimeoutMs: options.busyTimeoutMs });
+      database.migrate(MIGRATIONS);
+      const report = await importLegacyFiles();
+      return { databasePath: filename, ...report };
+    })();
+    readyPromise = attempt.catch(async (error) => {
+      readyPromise = null;
+      try { await database?.close(); } catch {}
+      database = null;
+      throw error;
+    });
+    return readyPromise;
+  }
+  async function ready() {
+    if (!database || !database.isOpen) await initialize();
+    return database;
+  }
+
+  async function listLegacySources() {
+    const sources = [];
+    async function addDirectory(relativeDir, accept) {
+      const directory = path.join(root, relativeDir);
+      let entries;
+      try { entries = await readdir(directory, { withFileTypes: true }); }
+      catch (error) { if (error?.code === 'ENOENT') return; throw error; }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) throw new AgentStoreError('LEGACY_UNSAFE_PATH', 'Symbolic links are not imported: ' + path.join(relativeDir, entry.name));
+        if (entry.isFile() && entry.name.endsWith('.json')) sources.push(await accept(relativeDir, entry.name));
+      }
+    }
+    await addDirectory('agents', async (dir, name) => {
+      const match = /^(.+)\.(config|history)\.json$/.exec(name);
+      if (!match) throw new AgentStoreError('LEGACY_INVALID_PATH', 'Unrecognized agent JSON file: ' + name);
+      assertId(match[1], AGENT_ID, 'legacy agent ID');
+      return { type: match[2] === 'config' ? 'agent-config' : 'agent-history', key: match[1], relative: dir + '/' + name, absolute: path.join(root, dir, name) };
+    });
+    await addDirectory('mcp-servers', async (dir, name) => {
+      const serverId = name.slice(0, -'.json'.length);
+      assertId(serverId, MCP_SERVER_ID, 'legacy MCP server ID');
+      return { type: 'mcp-config', key: serverId, relative: dir + '/' + name, absolute: path.join(root, dir, name) };
+    });
+    const tasksDirectory = path.join(root, 'tasks');
+    let agents = [];
+    try { agents = await readdir(tasksDirectory, { withFileTypes: true }); }
+    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    agents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const agent of agents) {
+      if (agent.isSymbolicLink()) throw new AgentStoreError('LEGACY_UNSAFE_PATH', 'Symbolic-link task directory is not imported');
+      if (!agent.isDirectory()) continue;
+      assertId(agent.name, AGENT_ID, 'legacy task agent ID');
+      const dir = path.join(tasksDirectory, agent.name);
+      const files = await readdir(dir, { withFileTypes: true });
+      files.sort((a, b) => a.name.localeCompare(b.name));
+      for (const file of files) {
+        if (file.isSymbolicLink()) throw new AgentStoreError('LEGACY_UNSAFE_PATH', 'Symbolic-link task file is not imported');
+        if (!file.isFile() || !file.name.endsWith('.json')) continue;
+        const taskId = file.name.slice(0, -'.json'.length);
+        assertId(taskId, TASK_ID, 'legacy task ID');
+        sources.push({ type: 'task', key: agent.name + ':' + taskId, agentId: agent.name, taskId,
+          relative: 'tasks/' + agent.name + '/' + file.name, absolute: path.join(dir, file.name) });
+      }
+    }
+    return sources.sort((a, b) => a.relative.localeCompare(b.relative));
+  }
+
+  function decodeLegacy(source, raw) {
+    if (raw.length > maxRecordBytes) throw new AgentStoreError('STORE_RECORD_TOO_LARGE', 'Legacy record exceeds configured size limit: ' + source.relative);
+    let record;
+    try { record = JSON.parse(raw.toString('utf8')); }
+    catch (error) { throw new AgentStoreError('LEGACY_INVALID_JSON', 'Invalid legacy JSON at ' + source.relative + ': ' + String(error?.message ?? error).slice(0, 200)); }
+    if (!record || typeof record !== 'object' || Array.isArray(record)) throw new AgentStoreError('LEGACY_INVALID_RECORD', 'Invalid legacy record at ' + source.relative);
+    switch (source.type) {
+      case 'agent-config':
+        if (record.agentId !== source.key || !record.config || typeof record.config !== 'object' || Array.isArray(record.config)) throw new AgentStoreError('LEGACY_ID_MISMATCH', 'Agent config path and record ID do not match: ' + source.relative);
+        return { sql: 'INSERT INTO agent_configs (agent_id, config_json, updated_at) VALUES (?, ?, ?)', args: [source.key, serialize(record.config), record.updatedAt ?? new Date().toISOString()] };
+      case 'agent-history':
+        if (!Array.isArray(record.items)) throw new AgentStoreError('LEGACY_INVALID_RECORD', 'Agent history items must be an array: ' + source.relative);
+        return { sql: 'INSERT INTO agent_histories (agent_id, items_json, updated_at) VALUES (?, ?, ?)', args: [source.key, serialize(record.items), record.updatedAt ?? new Date().toISOString()] };
+      case 'mcp-config':
+        if (record.serverId !== source.key || !record.config || typeof record.config !== 'object' || Array.isArray(record.config) || record.config.id !== source.key) throw new AgentStoreError('LEGACY_ID_MISMATCH', 'MCP config path and record ID do not match: ' + source.relative);
+        return { sql: 'INSERT INTO mcp_server_configs (server_id, config_json, updated_at) VALUES (?, ?, ?)', args: [source.key, serialize(record.config), record.updatedAt ?? new Date().toISOString()] };
+      case 'task':
+        if (record.agentId !== source.agentId || record.taskId !== source.taskId) throw new AgentStoreError('LEGACY_ID_MISMATCH', 'Task path and record IDs do not match: ' + source.relative);
+        return { sql: 'INSERT INTO tasks (agent_id, task_id, started_at, status, record_json) VALUES (?, ?, ?, ?, ?)', args: [source.agentId, source.taskId, record.startedAt ?? '', record.status ?? 'unknown', serialize(record)] };
+      default: throw new AgentStoreError('LEGACY_INVALID_RECORD', 'Unknown legacy record type');
+    }
+  }
+
+  async function importLegacyFiles() {
+    const sources = await listLegacySources();
+    const report = { imported: 0, skipped: 0, conflicts: 0 };
+    for (const source of sources) {
+      const raw = await readFile(source.absolute);
+      const checksum = createHash('sha256').update(raw).digest('hex');
+      const decoded = decodeLegacy(source, raw);
+      const result = database.transaction((db) => {
+        const previous = db.prepare('SELECT sha256 FROM legacy_imports WHERE source_path = ?').get(source.relative);
+        if (previous) {
+          if (previous.sha256 === checksum) return 'skipped';
+          db.prepare(`INSERT OR IGNORE INTO legacy_import_conflicts
+            (source_path, sha256, entity_type, entity_key, reason, raw_json, detected_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(source.relative, checksum, source.type, source.key, 'source-changed-after-import', raw.toString('utf8'), new Date().toISOString());
+          return 'conflict';
+        }
+        const existing = source.type === 'agent-config'
+          ? db.prepare('SELECT 1 AS found FROM agent_configs WHERE agent_id = ?').get(source.key)
+          : source.type === 'agent-history'
+            ? db.prepare('SELECT 1 AS found FROM agent_histories WHERE agent_id = ?').get(source.key)
+            : source.type === 'mcp-config'
+              ? db.prepare('SELECT 1 AS found FROM mcp_server_configs WHERE server_id = ?').get(source.key)
+              : db.prepare('SELECT 1 AS found FROM tasks WHERE agent_id = ? AND task_id = ?').get(source.agentId, source.taskId);
+        if (existing) {
+          db.prepare(`INSERT OR IGNORE INTO legacy_import_conflicts
+            (source_path, sha256, entity_type, entity_key, reason, raw_json, detected_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(source.relative, checksum, source.type, source.key, 'database-key-already-exists', raw.toString('utf8'), new Date().toISOString());
+          return 'conflict';
+        }
+        db.prepare(decoded.sql).run(...decoded.args);
+        db.prepare('INSERT INTO legacy_imports (source_path, sha256, entity_type, entity_key, imported_at) VALUES (?, ?, ?, ?, ?)')
+          .run(source.relative, checksum, source.type, source.key, new Date().toISOString());
+        return 'imported';
+      });
+      report[result]++;
+      if (result === 'conflict') {
+        throw new AgentStoreError('LEGACY_IMPORT_CONFLICT', 'Legacy data conflict at ' + source.relative + '; original JSON was preserved and no database row was overwritten');
+      }
+    }
+    return report;
+  }
+
+  async function saveAgentConfig(agentId, config) {
+    assertId(agentId, AGENT_ID, 'agent ID');
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Agent config must be an object');
+    const safe = redactSecrets(config);
+    if (containsRedaction(safe)) throw new AgentStoreError('SECRET_IN_CONFIG', 'Agent configuration cannot contain credentials; store secret references only');
+    const json = serialize(safe);
+    const db = await ready();
+    db.transaction((tx) => tx.prepare(`INSERT INTO agent_configs (agent_id, config_json, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(agent_id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`)
+      .run(agentId, json, new Date().toISOString()));
+    return safe;
+  }
+  async function getAgentConfig(agentId) {
+    assertId(agentId, AGENT_ID, 'agent ID');
+    const db = await ready();
+    const row = db.prepare('SELECT config_json FROM agent_configs WHERE agent_id = ?').get(agentId);
+    return row ? parseJson(row.config_json, 'Agent config') : null;
+  }
+  async function listAgents() {
+    const db = await ready();
+    return db.prepare('SELECT agent_id, config_json FROM agent_configs ORDER BY agent_id').all()
+      .map((row) => ({ agentId: row.agent_id, config: parseJson(row.config_json, 'Agent config') }));
+  }
+  async function saveMcpServerConfig(config) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('MCP server configuration must be an object');
+    assertId(config.id, MCP_SERVER_ID, 'MCP server ID');
+    const safe = redactSecrets(config);
+    if (containsRedaction(safe)) throw new AgentStoreError('SECRET_IN_CONFIG', 'MCP configuration must store credential references, never credential values');
+    const json = serialize(safe);
+    const db = await ready();
+    db.transaction((tx) => tx.prepare(`INSERT INTO mcp_server_configs (server_id, config_json, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(server_id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`)
+      .run(config.id, json, new Date().toISOString()));
+    return safe;
+  }
+  async function getMcpServerConfig(serverId) {
+    assertId(serverId, MCP_SERVER_ID, 'MCP server ID');
+    const db = await ready();
+    const row = db.prepare('SELECT config_json FROM mcp_server_configs WHERE server_id = ?').get(serverId);
+    return row ? parseJson(row.config_json, 'MCP server config') : null;
+  }
+  async function listMcpServerConfigs() {
+    const db = await ready();
+    return db.prepare('SELECT config_json FROM mcp_server_configs ORDER BY server_id').all()
+      .map((row) => parseJson(row.config_json, 'MCP server config'));
+  }
+  async function deleteMcpServerConfig(serverId) {
+    assertId(serverId, MCP_SERVER_ID, 'MCP server ID');
+    const db = await ready();
+    return db.transaction((tx) => tx.prepare('DELETE FROM mcp_server_configs WHERE server_id = ?').run(serverId).changes === 1);
+  }
+  async function loadHistory(agentId) {
+    assertId(agentId, AGENT_ID, 'agent ID');
+    const db = await ready();
+    const row = db.prepare('SELECT items_json FROM agent_histories WHERE agent_id = ?').get(agentId);
+    if (!row) return [];
+    const items = parseJson(row.items_json, 'Agent history');
+    if (!Array.isArray(items)) throw new AgentStoreError('STORE_CORRUPT', 'Agent history must be an array');
+    return items;
+  }
+  async function appendHistory(agentId, items) {
+    assertId(agentId, AGENT_ID, 'agent ID');
+    if (!Array.isArray(items)) throw new TypeError('History append must be an array');
+    const db = await ready();
+    return db.transaction((tx) => appendHistoryInTransaction(tx, agentId, items));
+  }
+  async function createTask(task) {
+    const record = makeTaskRecord(task);
+    const db = await ready();
+    return db.transaction((tx) => insertTask(tx, record));
+  }
+  async function createTaskWithHistory(task, agentId, items) {
+    const record = makeTaskRecord(task);
+    assertId(agentId, AGENT_ID, 'agent ID');
+    if (record.agentId !== agentId) throw new AgentStoreError('INVALID_ID', 'Task and history agent IDs must match');
+    if (!Array.isArray(items)) throw new TypeError('History append must be an array');
+    const db = await ready();
+    db.transaction((tx) => {
+      insertTask(tx, record);
+      appendHistoryInTransaction(tx, agentId, items);
+    });
+    return record;
+  }
+  async function updateTask(agentId, taskId, patch) {
+    assertId(agentId, AGENT_ID, 'agent ID');
+    assertId(taskId, TASK_ID, 'task ID');
+    const db = await ready();
+    return db.transaction((tx) => {
+      const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id = ? AND task_id = ?').get(agentId, taskId);
+      if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
+      const record = parseJson(row.record_json, 'Task record');
+      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt']) {
+        if (Object.hasOwn(patch, key)) record[key] = patch[key];
+      }
+      if (patch.event) {
+        record.events.push(redactSecrets(patch.event));
+        if (record.events.length > 200) record.events = record.events.slice(-200);
+      }
+      record.updatedAt = new Date().toISOString();
+      tx.prepare('UPDATE tasks SET started_at = ?, status = ?, record_json = ? WHERE agent_id = ? AND task_id = ?')
+        .run(record.startedAt, record.status, serialize(record), agentId, taskId);
+      return record;
+    });
+  }
+  async function getTask(agentId, taskId) {
+    assertId(agentId, AGENT_ID, 'agent ID'); assertId(taskId, TASK_ID, 'task ID');
+    const db = await ready();
+    const row = db.prepare('SELECT record_json FROM tasks WHERE agent_id = ? AND task_id = ?').get(agentId, taskId);
+    return row ? parseJson(row.record_json, 'Task record') : null;
+  }
+  async function listTasks(agentId) {
+    assertId(agentId, AGENT_ID, 'agent ID');
+    const db = await ready();
+    return db.prepare('SELECT record_json FROM tasks WHERE agent_id = ? ORDER BY started_at DESC, task_id')
+      .all(agentId).map((row) => parseJson(row.record_json, 'Task record'));
+  }
+  async function listAllTasks(listOptions = {}) {
+    const limit = listOptions.limit ?? 200;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new AgentStoreError('INVALID_LIMIT', 'Task listing limit must be from 1 to 1000');
+    const db = await ready();
+    return db.prepare('SELECT record_json FROM tasks ORDER BY started_at DESC, agent_id, task_id LIMIT ?')
+      .all(limit).map((row) => parseJson(row.record_json, 'Task record'));
+  }
+  async function close() {
+    if (!readyPromise) return;
+    try { await readyPromise; } catch { return; }
+    await database?.close();
+    database = null;
+    readyPromise = null;
+  }
+
+  return {
+    root, initialize, close, saveAgentConfig, getAgentConfig, listAgents,
+    saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig,
+    loadHistory, appendHistory, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks
+  };
+}

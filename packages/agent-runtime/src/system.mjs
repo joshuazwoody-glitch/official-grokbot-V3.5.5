@@ -10,6 +10,7 @@ import { createFilesystemRegistryAdapter } from './filesystem-adapter.mjs';
 import { createTerminalRegistryAdapter } from './terminal-adapter.mjs';
 import { createAgentRuntime } from './runtime.mjs';
 import { createFileAgentStore } from './agent-store.mjs';
+import { createSqliteAgentStore } from './sqlite-agent-store.mjs';
 import { createResponsesApiModel } from './responses-model.mjs';
 import { createProviderManagerModel } from './provider-manager.mjs';
 import { createApprovalBroker } from './approval-broker.mjs';
@@ -30,10 +31,13 @@ export function createGrokBotSystem(options = {}) {
     dataDir: path.join(dataDir, 'tool-executions'),
     ...(options.fileToolStoreOptions ?? {})
   });
-  const agentStore = options.agentStore ?? createFileAgentStore({
-    dataDir: path.join(dataDir, 'agents'),
-    ...(options.agentStoreOptions ?? {})
-  });
+  const agentStoreOptions = { dataDir: path.join(dataDir, 'agents'), ...(options.agentStoreOptions ?? {}) };
+  if (options.agentStoreBackend !== undefined && !['sqlite', 'file'].includes(options.agentStoreBackend)) {
+    throw new TypeError('agentStoreBackend must be sqlite or file');
+  }
+  const agentStore = options.agentStore ?? (options.agentStoreBackend === 'file'
+    ? createFileAgentStore(agentStoreOptions)
+    : createSqliteAgentStore({ ...agentStoreOptions, databasePath: options.agentStoreOptions?.databasePath }));
   const approvalBroker = options.approvalBroker ?? createApprovalBroker({
     timeoutMs: options.approvalTimeoutMs,
     onPending: options.onApprovalPending
@@ -362,6 +366,7 @@ export function createGrokBotSystem(options = {}) {
   async function initialize() {
     if (initializePromise) return initializePromise;
     initializePromise = (async () => {
+      await agentStore.initialize?.();
       const restoredAgents = [];
       const restoredServers = [];
       const failures = [];
@@ -474,6 +479,7 @@ export function createGrokBotSystem(options = {}) {
         await supervisor.disconnect(server.id, connection.agentId);
       }
     }
+    await agentStore.close?.();
   }
 
   return {
