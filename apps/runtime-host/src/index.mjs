@@ -392,7 +392,6 @@ export function createRuntimeHost(options = {}) {
         return sendJson(response, 200, { artifact });
       }
 
-      const mcpHealthParams = routeParams(url.pathname, /^\/mcp\/servers\/([^/]+)\/agents\/([^/]+)\/health$/);
       if (request.method === 'GET' && mcpHealthParams) {
         return sendJson(response, 200, {
           health: system.mcpHealth(mcpHealthParams[0], mcpHealthParams[1])
