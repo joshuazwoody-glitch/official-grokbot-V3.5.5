@@ -1,6 +1,6 @@
 # Development status
 
-Last updated: 2026-12-30.
+Last updated: 2026-12-31.
 
 ## Completed
 
@@ -16,7 +16,7 @@ Last updated: 2026-12-30.
 - Added a file-backed tool execution store: serialized audit/result JSONL writes, task-linked result queries, default sensitive-key redaction, large result artifacts, SHA-256 integrity checks, and agent-scoped artifact access.
 - Added the actual Responses API agent loop, persistent agent/task/history store, runtime composition, and authenticated loopback runtime host. Model calls are translated to provider-safe function names and executed only through the central registry.
 - Added a registry-bound MCP supervisor bridge, so MCP tool execution requires a registry-issued authorization proof and sensitive MCP calls pause for human approval.
-- Added per-desktop Chromium CDP on host loopback and Playwright tools for tab listing, DOM inspection, screenshots, administrator-allowlisted navigation, unique accessible-locator clicks and field fills. Mutating browser actions require approval and return fresh DOM/screenshot evidence.
+- Added per-desktop Chromium CDP on host loopback and Playwright tools for tab listing, DOM inspection, screenshots, administrator-allowlisted navigation, unique accessible-locator clicks and field fills. Mutating browser actions require approval and return fresh DOM/screenshot evidence.\n- Added the opt-in isolated terminal developer adapter: per-agent start/poll/cancel tools through central authorization, command deadlines, process-group cancellation, output/input caps, resource limits, bounded job history, and Git/Node/Python/native build tooling inside the desktop image. The current candidate adds actual in-container terminal smoke coverage; its latest full CI result is pending.
 
 ## Verified in GitHub Actions
 
@@ -36,7 +36,7 @@ Run [52788142987](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 - Full database-backed tool catalog, SQLite transaction model, multi-process coordination, log rotation/retention, marketplace, and dashboard Tools/MCP screens. The current JSONL store is a single-process local adapter.
 - MCP client supervisor and live stdio/Streamable HTTP integrations.
 - OAuth/connector credential vault and individual connector adapters.
-- Safe isolated terminal execution, clipboard/window tools, dashboard UI, provider expansion and Windows packaging remain unfinished. Filesystem registry tools are implemented and verified by the last complete CI run; additional directory-count and live search-smoke hardening is in the current CI candidate.
+- Clipboard/window tools, dashboard UI, provider expansion and Windows packaging remain unfinished. Terminal execution code and tests are committed on the feature branch, but completion is conditional on the current candidate's full CI run. Terminal network egress is not allowlisted and the workspace does not yet have a hard disk quota.
 - Model-connected agent tool-planning loop, Quinn/Bob task DAG, provider routing, durable agent memory, and Windows packaging/updater.
 
 ## Verification rule
@@ -45,6 +45,6 @@ GitHub Actions results verify the tests and Linux image/smoke environment stated
 
 ## Latest complete verification
 
-Run [52818373561](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52818373561), commit 905154c1fc3180b5d8610ccb1cb70e77074fd987, completed successfully. Desktop manager, tool registry, agent-runtime unit tests, system integration tests, runtime host, MCP supervisor, Docker image build and expanded desktop/browser smoke all passed. The system integration test verifies a model tool call writes a file to the agent-owned workspace, then reads and searches it through the authorized registry.
+Run [52980726086](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52980726086), commit `b933393998da138f9d53f4956604752b5145e582`, completed successfully. It verifies browser tab management, the five core test groups, Docker image build, and the desktop/noVNC smoke test. This is the baseline before terminal integration.\n\nEarlier verification also includes run [52818373561](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52818373561), commit 905154c1fc3180b5d8610ccb1cb70e77074fd987, completed successfully. Desktop manager, tool registry, agent-runtime unit tests, system integration tests, runtime host, MCP supervisor, Docker image build and expanded desktop/browser smoke all passed. The system integration test verifies a model tool call writes a file to the agent-owned workspace, then reads and searches it through the authorized registry.
 
 The follow-up search-hardening revision cb67008fd52cbfc314353ab44307d6fb3eb41272 caps workspace search at 100 directories, 500 files, 50 matches, depth 5 and 300 entries per directory, and adds an in-container search smoke. Its CI verification is pending.
