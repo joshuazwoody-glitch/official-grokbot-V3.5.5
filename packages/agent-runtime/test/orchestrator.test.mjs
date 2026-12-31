@@ -67,6 +67,7 @@ test('role profiles expose distinct permissions and reject privilege overrides',
   assert.equal(resolveRoleCapabilities('debugger').allowDesktopControl, true);
   assert.equal(resolveRoleCapabilities('coordinator').allowDelegation, true);
   assert.equal(resolveRoleCapabilities('coordinator', { allowDelegation: false }).allowDelegation, false);
+  assert.equal(resolveRoleCapabilities('developer', { allowTerminalExecution: false }).allowTerminalExecution, false);
   assert.throws(() => resolveRoleCapabilities('researcher', { allowTerminalExecution: true }), /does not permit/);
   assert.throws(() => assertRoleToolAllowed('researcher', 'terminal.start'), /not permitted/);
   assert.throws(() => assertRoleToolAllowed('coordinator', 'filesystem.write'), /not permitted/);
@@ -246,4 +247,13 @@ test('manual delegation creates a durable parent task and returns the completed 
   assert.equal(result.ok, true);
   assert.equal((await store.getTask('quinn', result.parentTaskId)).status, 'completed');
   assert.equal((await store.getTask('developer-a', result.workerTaskId)).status, 'completed');
+});
+
+
+test('manual delegation is denied after the central registry grant is revoked', async (t) => {
+  const { adapter, registry } = await setup(t);
+  registry.revokeAgentTool('quinn', 'agent.delegate');
+  await assert.rejects(() => adapter.delegateFromUser('quinn', {
+    role: 'developer', targetAgentId: 'developer-a', task: 'Attempt a revoked delegation'
+  }), /central authorization registry/);
 });

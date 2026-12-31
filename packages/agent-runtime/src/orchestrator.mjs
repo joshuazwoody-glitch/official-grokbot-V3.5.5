@@ -279,6 +279,9 @@ export function createAgentOrchestrator(options = {}) {
     if (!coordinator || coordinator.role !== 'coordinator' || coordinator.allowDelegation !== true) {
       throw new Error('Only an enabled coordinator agent may delegate work');
     }
+    if (!registry.discover(coordinatorAgentId).some((tool) => tool.id === 'agent.delegate')) {
+      throw new Error('The central authorization registry has not granted agent.delegate to this coordinator');
+    }
     const parentTaskId = createId();
     const startedAt = new Date().toISOString();
     await store.createTask({

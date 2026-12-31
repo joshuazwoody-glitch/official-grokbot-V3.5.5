@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createGrokBotSystem } from '../src/system.mjs';
+import { createFileAgentStore } from '../src/agent-store.mjs';
 
 const TOKEN = 'system-composition-token-longer-than-thirty-two-characters';
 
@@ -612,6 +613,11 @@ test('specialist roles receive distinct capabilities, role instructions and rest
   assert.ok(!developerIds.includes('agent.delegate'));
   assert.ok(!developerIds.includes('browser.navigate'));
 
+  assert.equal(await first.revokeTool('agent-developer', 'terminal.start'), true);
+  const narrowedDeveloper = await first.registerAgent('agent-developer', { role: 'developer' });
+  assert.ok(!narrowedDeveloper.discoveredTools.some((tool) => tool.id.startsWith('terminal.')));
+  assert.equal((await first.getAgentConfig('agent-developer')).allowTerminalExecution, false);
+
   const researcherIds = researcher.discoveredTools.map((tool) => tool.id);
   assert.ok(researcherIds.includes('browser.navigate'));
   assert.ok(researcherIds.includes('filesystem.read'));
@@ -645,6 +651,7 @@ test('specialist roles receive distinct capabilities, role instructions and rest
   ]);
   assert.ok(restored.discoverTools('agent-quinn').some((tool) => tool.id === 'agent.delegate'));
   assert.ok(restored.discoverTools('agent-researcher').some((tool) => tool.id === 'browser.navigate'));
+  assert.ok(!restored.discoverTools('agent-developer').some((tool) => tool.id.startsWith('terminal.')));
   await restored.close();
 });
 
@@ -715,4 +722,38 @@ test('coordinator tool call runs a real specialist turn through the shared runti
   assert.deepEqual(child.parentTask, { agentId: 'agent-quinn', taskId: 'coordinator-root-task' });
   assert.equal(child.assignedRole, 'developer');
   assert.ok(!system.discoverTools('agent-developer').some((tool) => tool.id === 'agent.delegate'));
+});
+
+
+test('startup rejects persisted specialist tool grants that exceed the assigned role', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-invalid-role-grant-'));
+  const desktop = await fakeDesktopManager(t);
+  const first = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+  });
+  await first.registerAgent('agent-researcher', { role: 'researcher' });
+  await first.close();
+
+  const store = createFileAgentStore({ dataDir });
+  const config = await store.getAgentConfig('agent-researcher');
+  await store.saveAgentConfig('agent-researcher', {
+    ...config,
+    toolAssignments: [{
+      toolId: 'terminal.start',
+      scopes: ['terminal:execute'],
+      maxPermissionLevel: 'normal-execution'
+    }]
+  });
+
+  const restored = createGrokBotSystem({
+    dataDir, desktopManagerUrl: desktop.url, desktopManagerToken: TOKEN
+  });
+  const report = await restored.initialize();
+  assert.ok(report.failures.some((item) =>
+    item.agentId === 'agent-researcher' && item.stage === 'agent-restore' &&
+    item.error.includes('not permitted')
+  ));
+  assert.ok(!restored.discoverTools('agent-researcher').some((tool) => tool.id === 'terminal.start'));
+  await restored.close();
+  await fs.rm(dataDir, { recursive: true, force: true });
 });

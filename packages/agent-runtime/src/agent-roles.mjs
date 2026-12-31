@@ -47,29 +47,41 @@ export function getAgentRole(role) {
 }
 export function resolveRoleCapabilities(role, config = {}, previousConfig = null) {
   const selected = getAgentRole(role);
+  const sameRole = previousConfig?.role === role || (role === 'custom' && !previousConfig?.role);
   if (role === 'custom') {
-    const previous = !previousConfig?.role || previousConfig.role === 'custom' ? (previousConfig ?? {}) : {};
-    return Object.fromEntries(CAPABILITY_KEYS.map((key) => [
-      key, key === 'allowDelegation' ? false : (config[key] ?? previous[key] ?? false)
-    ]));
+    const previous = sameRole ? (previousConfig ?? {}) : {};
+    return Object.fromEntries(CAPABILITY_KEYS.map((key) => {
+      const value = key === 'allowDelegation' ? false : (config[key] ?? previous[key] ?? false);
+      if (typeof value !== 'boolean') throw new TypeError(key + ' must be boolean');
+      return [key, value];
+    }));
   }
+
   const capabilities = { ...selected.capabilities };
   for (const key of CAPABILITY_KEYS) {
     if (key === 'allowDelegation') continue;
-    if (config[key] !== undefined && config[key] !== capabilities[key]) {
-      throw new TypeError('Role ' + role + ' does not permit overriding ' + key);
+    const value = config[key] ?? (sameRole ? previousConfig?.[key] : undefined) ?? selected.capabilities[key];
+    if (typeof value !== 'boolean') throw new TypeError(key + ' must be boolean');
+    // A role is a maximum capability profile. An agent may be narrowed
+    // permanently, but it cannot be granted a capability outside its role.
+    if (value && selected.capabilities[key] !== true) {
+      throw new TypeError('Role ' + role + ' does not permit enabling ' + key);
     }
+    capabilities[key] = value;
   }
+
   if (role === 'coordinator') {
-    const persistedDelegation = previousConfig?.role === role ? previousConfig.allowDelegation : true;
-    capabilities.allowDelegation = config.allowDelegation ?? persistedDelegation ?? true;
-    if (typeof capabilities.allowDelegation !== 'boolean') throw new TypeError('allowDelegation must be boolean');
+    const persistedDelegation = sameRole ? previousConfig?.allowDelegation : true;
+    const value = config.allowDelegation ?? persistedDelegation ?? true;
+    if (typeof value !== 'boolean') throw new TypeError('allowDelegation must be boolean');
+    capabilities.allowDelegation = value;
   } else {
     if (config.allowDelegation === true) throw new TypeError('Only the coordinator role can delegate tasks');
     capabilities.allowDelegation = false;
   }
   return capabilities;
 }
+
 export function assertRoleToolAllowed(role, toolId) {
   const selected = getAgentRole(role);
   if (selected.allowedTools.includes('*')) return true;

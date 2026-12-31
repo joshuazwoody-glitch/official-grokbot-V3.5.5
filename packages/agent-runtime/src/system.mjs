@@ -288,7 +288,9 @@ export function createGrokBotSystem(options = {}) {
     }
     const browserControlIds = ['browser.navigate', 'browser.click', 'browser.fill', 'browser.scroll', 'browser.tab.select', 'browser.tab.new', 'browser.tab.close'];
     if (browserControlIds.includes(toolId)) {
-      await agentStore.saveAgentConfig(agentId, { ...config, allowBrowserControl: false });
+      await agentStore.saveAgentConfig(agentId, {
+        ...config, allowBrowserControl: false, allowBrowserNavigation: false
+      });
       for (const id of browserControlIds) registry.revokeAgentTool(agentId, id);
       return true;
     }
@@ -343,7 +345,20 @@ export function createGrokBotSystem(options = {}) {
           });
           terminalAdapter.assignAgent(agentId, { allowTerminalExecution: config.allowTerminalExecution === true });
           orchestratorAdapter.assignAgent(agentId, { role: config.role ?? 'custom', allowDelegation: config.allowDelegation === true });
+          const role = config.role ?? 'custom';
           for (const assignment of config.toolAssignments ?? []) {
+            if (!assignment || typeof assignment.toolId !== 'string' ||
+                !Array.isArray(assignment.scopes ?? []) ||
+                (assignment.scopes ?? []).some((scope) => typeof scope !== 'string')) {
+              throw new TypeError('Persisted tool assignment is invalid');
+            }
+            assertRoleToolAllowed(role, assignment.toolId);
+            if (assignment.toolId === 'agent.delegate') {
+              if (role !== 'coordinator' || config.allowDelegation !== true) {
+                throw new Error('Persisted delegation grant does not match the coordinator role');
+              }
+              continue; // orchestratorAdapter already restored this centrally granted tool
+            }
             registry.assignAgentTool(agentId, assignment.toolId, {
               scopes: assignment.scopes ?? [],
               maxPermissionLevel: assignment.maxPermissionLevel ?? 'read-only'
