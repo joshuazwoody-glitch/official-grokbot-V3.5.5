@@ -69,3 +69,25 @@ jobs:
         run: npm run host:test
       - name: Run MCP supervisor tests on Windows
         run: npm run mcp:test
+
+  minimum-node-sqlite:
+    name: Minimum Node.js 22.22.3 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.3
+      - name: Verify exact minimum Node.js runtime
+        run: node -e "if (process.version !== 'v22.22.3') process.exit(1); console.log(process.version)"
+      - name: Install workspace dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Run agent runtime unit tests (including node:sqlite)
+        run: npm run agent:unit
+      - name: Run agent system integration tests
+        run: npm run agent:system

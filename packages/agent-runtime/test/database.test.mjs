@@ -62,6 +62,9 @@ test('uses transactions with rollback and rejects async callbacks', async (t) =>
     database.prepare('INSERT INTO records (id, value) VALUES (?, ?)').run('rollback', 'no'); throw new Error('abort');
   }), /abort/);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM records').get().count, 0);
-  assert.throws(() => db.transaction(async () => {}), { code: 'ASYNC_TRANSACTION' });
+  let asyncCallbackExecuted = false;
+  const asyncCallback = async () => { asyncCallbackExecuted = true; };
+  assert.throws(() => db.transaction(asyncCallback), { code: 'ASYNC_TRANSACTION' });
+  assert.equal(asyncCallbackExecuted, false, 'async transaction callback must be rejected before invocation');
   assert.throws(() => db.transaction(() => {}, 'UNSAFE'), /Unsupported SQLite transaction mode/);
 });

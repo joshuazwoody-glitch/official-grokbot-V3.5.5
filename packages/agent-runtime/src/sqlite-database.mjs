@@ -66,6 +66,10 @@ export async function createSqliteDatabase(options = {}) {
     if (typeof work !== 'function') throw new TypeError('Transaction callback is required');
     if (!MODES.has(mode)) throw new TypeError('Unsupported SQLite transaction mode');
     if (inTransaction) throw new SqliteDatabaseError('NESTED_TRANSACTION', 'Nested transactions are not supported');
+    // Reject native async functions before they can start work that outlives a rollback.
+    if (work.constructor?.name === 'AsyncFunction') {
+      throw new SqliteDatabaseError('ASYNC_TRANSACTION', 'SQLite transaction callbacks must be synchronous; do not await inside a transaction');
+    }
     handle.exec('BEGIN ' + mode);
     inTransaction = true;
     try {
