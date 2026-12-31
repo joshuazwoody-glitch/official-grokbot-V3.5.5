@@ -83,7 +83,7 @@ test('rejects async migration callbacks before invocation', async (t) => {
   };
   assert.throws(() => db.migrate([asyncMigration]), { code: 'ASYNC_MIGRATION' });
   assert.equal(executed, false, 'async migration must be rejected before its body executes');
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _grokbot_schema_migrations').get().count, 0);
+  assert.throws(() => db.prepare('SELECT * FROM _grokbot_schema_migrations'), /no such table/);
   assert.throws(() => db.prepare('SELECT * FROM async_migration_side_effect'), /no such table/);
 });
 
