@@ -1,25 +1,49 @@
 # Roadmap
 
-| Phase | Scope | Exit criteria |
-|---|---|---|
-| 0 — Audit and architecture | Target/donor audit, license, stack, architecture, threat model, universal tools/MCP, decisions, tests | Documents agree; every imported file has license record |
-| 1 — Desktop POC | Docker GUI image, per-agent volume/network, loopback noVNC, lifecycle manager, tests | Image builds; real create/view/stop/restart/delete works; persistence and two-desktop isolation proven |
-| 2 — Tool registry | Descriptor schema, discovery, assignments, validation, executor, audit | Discover/call/invalid input/permission denial/output validation/traces pass |
-| 3 — MCP/connectors | Official SDK, stdio and Streamable HTTP, discovery, credentials and health | Transport-specific tests pass |
-| 4 — Desktop tools | Screenshot, click, type, key, Playwright, per-agent filesystem, isolated terminal | Agent tools remain agent-scoped; command and filesystem limits pass in the container smoke test |
-| 5 — Agent runtime | Role-specific capability profiles, one-level coordinator delegation, specialist turns, task metadata, budgets/retries/cancel/recovery | Role-specific tools, coordinator-to-specialist model turn, durable parent/child records and safe retry policy pass; general DAG and artifact exchange still open |
-| 6 — Provider routing | Ten provider IDs, OpenAI-compatible chat + Anthropic Messages protocols, model metadata, per-agent model selection, health, streaming, usage and safe fallback | Test routes all provider IDs; local Ollama is keyless; tool/vision/context gates and transient-only compatible fallback pass |
-| 7 — Dashboard | Same-origin UI for agents, viewer, chat, workspaces, tasks, providers, Tools, MCP, approvals and diagnostics | Static/CSP and authenticated API route tests; workspace commands use registry grants; full workflow and browser E2E still required |
-| 8 — Memory and marketplace | Memory, artifacts, skill lifecycle, extension review | Provenance, isolation and rollback pass |
-| 9 — Security/reliability | Threat review, input tests, dependency checks, rate limits and backups | Security checklist and regression suite pass |
-| 10 — Windows packaging | One-click install/start/stop, version, diagnostics, update/rollback | Clean Windows smoke test passes |
+| Phase | Scope | Current state | Remaining acceptance |
+|---|---|---|---|
+| 0 — Audit and architecture | Target/donor audit, licensing, stack, architecture, threat model and decisions | Documented; no donor source copied | Keep records synchronized with implementation |
+| 1 — Desktop POC | Docker GUI image, per-agent volume/network, loopback noVNC and lifecycle manager | Image build and single-container noVNC smoke pass in Linux CI | Prove two-desktop isolation, persistence/recovery and interactive viewing on the target Windows 11/Docker host |
+| 2 — Tool registry | Descriptor schema, discovery, assignments, validation, executor, audit and artifacts | Implemented foundation; automated tests pass | Durable database-backed catalog and multi-process coordination |
+| 3 — MCP/connectors | SDK, stdio and Streamable HTTP, discovery, credentials and health | Supervisor and registry bridge implemented; automated supervisor tests pass | Verify live transport lifecycle and add secure credential/OAuth storage and connector adapters |
+| 4 — Desktop tools | Screenshot, click, type, key, Playwright, per-agent filesystem and isolated terminal | Implemented; covered by Linux CI container smoke and software suites | Expand filesystem adversarial tests, disk quotas and network egress enforcement |
+| 5 — Agent runtime | Role profiles, bounded delegation, task lifecycle, dependencies, cancellation and recovery | Role-aware one-level delegation and parent/child task records implemented and CI-tested | General DAG scheduler, worker messaging, artifact exchange and durable leases |
+| 6 — Provider routing | Ten provider IDs, OpenAI-compatible and Anthropic protocols, model metadata, selection, health, streaming, usage and fallback | Automated provider/router and host tests pass in the latest full CI | Validate real credentials/model availability separately; add further providers only with tested adapters |
+| 7 — Dashboard | Same-origin UI for agents, viewer, chat, workspaces, tasks, providers, tools, MCP, approvals and diagnostics | Connected UI and authenticated host routes are in the CI-tested branch | Browser end-to-end testing and live Windows viewer/takeover validation |
+| 8 — Memory and marketplace | Provenance-aware memory, artifacts, skills and extension review | Not implemented as a complete subsystem | Build after durable persistence and authorization foundations |
+| 9 — Security/reliability | Threat review, input tests, dependency checks, rate limits, backups and operational recovery | Baseline controls and regression tests exist | Egress controls, quotas, stronger isolation, retention, backup/restore and broader adversarial tests |
+| 10 — Windows packaging | One-click install/start/stop, status, update and diagnostics | Launchers and PowerShell checks pass Windows CI | Run clean install, live Docker, desktop viewer, recovery and update tests on the target Windows 11 host |
 
-## Current verified slice (2026-12-31)\n\nThe runtime now supports explicit coordinator and specialist roles and one-level bounded delegation through the central registry. Parent/child task records, dependency references to completed direct children, heartbeats, bounded event history, coordinator-scoped cancel and startup stale-task reconciliation are implemented and covered by unit, system-integration and runtime-host tests. The current policy deliberately does not retry after a worker has executed a tool. This is not yet a general-purpose DAG scheduler or shared-artifact/messaging system. Latest complete CI: [52986463525](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52986463525) on `d7be520e8509ef0f96da31bc0ad1c2b59078fce5`.\n\n## Provider integration candidate (2026-12-31)\n\nA provider-manager implementation is now in the feature branch candidate. It supports OpenAI-compatible routing for OpenAI, Google, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and Ollama, plus the Anthropic Messages API. Models require explicit capabilities and context metadata. Ollama does not require a key and defaults to loopback HTTP. Provider tests and runtime-host integration are awaiting CI; do not treat this phase as accepted until the CI smoke completes.\n\n## Dashboard candidate (2026-12-31)\n\nThe runtime host now serves a same-origin dashboard shell and static JavaScript/CSS under a strict Content Security Policy. The UI calls authenticated host APIs for agents, chat turns, provider model selection and health, task history, tool grants, MCP lifecycle/health, approvals, and opens the actual loopback noVNC viewer URL. Workspace filesystem and terminal controls use `POST /agents/{agentId}/tools/{toolId}/invoke`, which resolves the requested descriptor from the agent's discovered tools and invokes it through the central registry. The host does not expose arbitrary shell or filesystem endpoints. The dashboard candidate remains CI-pending and has not been browser E2E tested yet.\n\n## Autonomous development rules
+## Verified checkpoint — 2026-12-31
 
-- Work in bounded, reviewable commits on a feature branch.
-- Build one demonstrable vertical slice at a time; continue unrelated work if blocked.
+Branch: `phase-0-docs-desktop-poc`
+
+Latest verified commit: `621905c7e7e8c9205bf24ae486572a72c84a4904`
+
+Latest full CI: [52994453185](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52994453185) — successful. Both `desktop-manager-tests` (Linux) and `windows-runtime-tests` completed successfully. Linux ran all six software test groups, built the Docker desktop image and passed the live X11/noVNC container smoke. Windows passed PowerShell/launcher validation, dependency installation and all six software test groups.
+
+This CI does not prove interactive operation on the user's Windows 11 computer, live cloud-provider credentials, two-desktop isolation on that host, or browser E2E.
+
+## Agent runtime boundary
+
+The coordinator currently delegates one level to bounded specialists through the central registry. Parent/child task records, direct-child dependency checks, heartbeats, bounded event history, coordinator-scoped cancellation, concurrency budgets and startup stale-task reconciliation are implemented. The system is not yet a general DAG scheduler and does not yet provide general worker-to-worker messaging or approved shared artifact exchange. Automatic reassignment is intentionally restricted to failures before a worker executes a tool.
+
+## Provider and dashboard boundary
+
+Provider routing covers OpenAI, Anthropic, Google/Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and Ollama with explicit per-model capability metadata. Protocol tests use stub HTTP responses: they verify mapping and policy, not vendor credentials, billing or live model availability.
+
+The dashboard is served by the same-origin runtime host and calls authenticated APIs. Its static/CSP, host and system integration paths are covered by CI, but a full browser E2E workflow and target-host live viewer validation remain outstanding.
+
+## Next dependency-aware milestone
+
+Build a transactional persistence foundation before expanding orchestration into a general DAG/message scheduler or adding durable memory. Migrate the current file-backed agent/task state behind its existing store contract to a versioned SQLite implementation, with migrations, atomic task/event updates, process coordination, backup/restore and compatibility tests. Avoid introducing a native dependency that makes Windows installation fragile; verify the chosen SQLite runtime against the repository's supported Node versions before adoption.
+
+## Autonomous development rules
+
+- Work in bounded, reviewable commits on this feature branch.
+- Build one demonstrable vertical slice at a time; continue independent work if blocked.
 - Keep providers optional; do not introduce required paid APIs.
-- Do not claim features complete based only on documents or mocks.
+- Do not claim features complete based only on documents, mocks or static UI.
 - Never import external code before license, dependency and security review.
 - Do not widen filesystem, network or secret permissions to make demos pass.
-- Before escalation, write a self-contained help request and continue non-blocked tasks.
+- Keep PR #1 a draft unless the owner explicitly authorizes otherwise.
