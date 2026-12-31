@@ -835,3 +835,32 @@ test('dashboard-triggered filesystem operations use the central registry and the
     url: 'https://example.com'
   }), /not assigned/);
 });
+
+test('system initialization can retry after a legacy JSON import error is repaired', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-init-retry-'));
+  const legacyDir = path.join(dataDir, 'agents', 'agents');
+  await fs.mkdir(legacyDir, { recursive: true });
+  const legacyConfig = path.join(legacyDir, 'agent-retry.config.json');
+  await fs.writeFile(legacyConfig, '{invalid-json');
+  const desktop = await fakeDesktopManager(t);
+  const system = createGrokBotSystem({
+    dataDir,
+    desktopManagerUrl: desktop.url,
+    desktopManagerToken: TOKEN,
+    model: { respond: async () => ({ output: [] }) }
+  });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  await assert.rejects(() => system.initialize(), { code: 'LEGACY_INVALID_JSON' });
+  await fs.writeFile(legacyConfig, JSON.stringify({
+    agentId: 'agent-retry',
+    config: { name: 'Recovered agent', role: 'custom', allowDesktopControl: false },
+    updatedAt: '2026-12-31T00:00:00.000Z'
+  }));
+  const report = await system.initialize();
+  assert.deepEqual(report.restoredAgents, ['agent-retry']);
+  assert.equal((await system.getAgentConfig('agent-retry')).name, 'Recovered agent');
+});

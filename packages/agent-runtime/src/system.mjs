@@ -365,7 +365,7 @@ export function createGrokBotSystem(options = {}) {
   let initializePromise;
   async function initialize() {
     if (initializePromise) return initializePromise;
-    initializePromise = (async () => {
+    const attempt = (async () => {
       await agentStore.initialize?.();
       const restoredAgents = [];
       const restoredServers = [];
@@ -434,6 +434,12 @@ export function createGrokBotSystem(options = {}) {
       const taskRecovery = await orchestratorAdapter.reconcileStalledTasks();
       return { restoredAgents, restoredServers, failures, taskRecovery };
     })();
+    initializePromise = attempt.catch((error) => {
+      // Store initialization and task reconciliation are retryable after an
+      // operator repairs legacy data or a transient startup dependency.
+      initializePromise = undefined;
+      throw error;
+    });
     return initializePromise;
   }
 
