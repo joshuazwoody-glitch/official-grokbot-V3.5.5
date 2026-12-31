@@ -23,7 +23,7 @@ function validAgent(agentId) {
 
 function descriptor(id, name, description, inputSchema, permission, scope, timeoutMs = 15000) {
   return {
-    id, name, description, version: '1.0.0', category: 'developer',
+    id, name, description, version: '1.0.0', category: 'development',
     inputSchema, outputSchema: { type: 'object' }, supportedAgents: ['*'],
     permissions: { level: permission, scopes: [scope] },
     execution: {
@@ -77,7 +77,7 @@ export function createTerminalRegistryAdapter(options = {}) {
       }
       if (input.maxOutputBytes !== undefined &&
           (!Number.isInteger(input.maxOutputBytes) || input.maxOutputBytes < 1024 || input.maxOutputBytes > MAX_OUTPUT_BYTES)) {
-        throw new Error('maxOutputBytes must be between 1024 and 131072');
+        throw new Error('maxOutputBytes must be between 1024 and 65536');
       }
     } else if (operation === 'poll' || operation === 'cancel') {
       if (typeof input.commandId !== 'string' || !COMMAND_ID.test(input.commandId)) {
@@ -148,7 +148,7 @@ export function createTerminalRegistryAdapter(options = {}) {
       [descriptor('terminal.poll', 'Get terminal command output',
         'Read the current state, bounded stdout/stderr, exit code and duration for one command in your workspace.',
         { type: 'object', properties: {
-          commandId: { type: 'string', pattern: COMMAND_ID.source }
+          commandId: { type: 'string', minLength: 36, maxLength: 36 }
         }, required: ['commandId'], additionalProperties: false },
         'read-only', 'terminal:read'), 'poll'],
       [descriptor('terminal.cancel', 'Cancel terminal command',
