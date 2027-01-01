@@ -151,3 +151,33 @@ test('interrupted publication can recover a complete backup and unsafe source li
   );
   await assert.rejects(() => fs.lstat(path.join(parent, 'must-not-exist')), { code: 'ENOENT' });
 });
+
+
+test('refuses to snapshot a live SQLite database with WAL sidecars', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-backup-live-sqlite-'));
+  const source = path.join(parent, 'live');
+  const backup = path.join(parent, 'backup');
+  const store = createSqliteAgentStore({ dataDir: path.join(source, 'agents') });
+  t.after(async () => { await store.close().catch(() => {}); await fs.rm(parent, { recursive: true, force: true }); });
+  await store.saveAgentConfig('agent-a', { name: 'A' });
+  await assert.rejects(() => backupDirectory(source, backup), { code: 'BACKUP_DATABASE_BUSY' });
+  await store.close();
+  const result = await backupDirectory(source, backup);
+  assert.equal(result.ok, true);
+  assert.equal((await verifyBackup(backup)).ok, true);
+});
+
+test('backup rejects a missing SQLite-referenced task artifact before publishing', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-backup-missing-artifact-'));
+  const source = path.join(parent, 'live');
+  const backup = path.join(parent, 'backup');
+  const store = createSqliteAgentStore({ dataDir: path.join(source, 'agents') });
+  t.after(async () => { await store.close().catch(() => {}); await fs.rm(parent, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'agent-a', taskId: 'artifact-task', input: 'verify artifact' });
+  const artifact = await store.putTaskArtifact('agent-a', 'artifact-task', 'proof.txt', 'required bytes', { mediaType: 'text/plain' });
+  await store.close();
+  const blob = path.join(source, 'agents', 'task-artifacts', artifact.sha256 + '.blob');
+  await fs.rm(blob);
+  await assert.rejects(() => backupDirectory(source, backup), { code: 'BACKUP_ARTIFACT_MISSING' });
+  await assert.rejects(() => fs.lstat(backup), { code: 'ENOENT' });
+});

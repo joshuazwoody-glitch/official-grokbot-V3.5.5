@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 
@@ -69,8 +69,64 @@ async function listFiles(root, relativeRoot = '') {
   return files;
 }
 
+function sameFileIdentity(left, right) {
+  return left.dev === right.dev && (left.ino === 0 || right.ino === 0 || left.ino === right.ino);
+}
+
+async function copyRegularFile(source, destination, expected, relativeName) {
+  let input;
+  let output;
+  let createdDestination = false;
+  let complete = false;
+  try {
+    const before = await lstat(source);
+    if (!before.isFile() || before.isSymbolicLink() || !sameFileIdentity(before, expected)) {
+      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source file changed before secure open: ' + relativeName);
+    }
+    input = await open(source, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const opened = await input.stat();
+    const afterOpen = await lstat(source);
+    if (!opened.isFile() || afterOpen.isSymbolicLink() || !afterOpen.isFile() ||
+        !sameFileIdentity(before, opened) || !sameFileIdentity(opened, afterOpen)) {
+      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source file changed during secure open: ' + relativeName);
+    }
+    output = await open(destination,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0),
+      0o600);
+    createdDestination = true;
+    const buffer = Buffer.alloc(1024 * 1024);
+    let copied = 0;
+    while (true) {
+      const { bytesRead } = await input.read(buffer, 0, buffer.length, null);
+      if (!bytesRead) break;
+      let offset = 0;
+      while (offset < bytesRead) {
+        const { bytesWritten } = await output.write(buffer, offset, bytesRead - offset, null);
+        if (!bytesWritten) throw new Error('Backup file copy stopped before all bytes were written');
+        offset += bytesWritten;
+      }
+      copied += bytesRead;
+    }
+    const afterRead = await lstat(source);
+    if (afterRead.isSymbolicLink() || !afterRead.isFile() ||
+        !sameFileIdentity(opened, afterRead) || copied !== opened.size || afterRead.size !== opened.size) {
+      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source file changed while being copied: ' + relativeName);
+    }
+    await output.sync();
+    if (process.platform !== 'win32') await output.chmod(expected.mode & 0o777);
+    complete = true;
+  } catch (error) {
+    if (error instanceof BackupError) throw error;
+    throw new BackupError('BACKUP_COPY_FAILED', 'Could not securely copy ' + relativeName + ': ' + String(error?.message ?? error).slice(0, 300));
+  } finally {
+    await input?.close().catch(() => {});
+    await output?.close().catch(() => {});
+    if (createdDestination && !complete) await rm(destination, { force: true }).catch(() => {});
+  }
+}
+
 async function copyTree(source, destination) {
-  await assertRealDirectory(source, 'BACKUP_SOURCE_UNSAFE');
+  const sourceBefore = await assertRealDirectory(source, 'BACKUP_SOURCE_UNSAFE');
   await mkdir(destination, { recursive: true, mode: 0o700 });
   const entries = (await readdir(source)).sort();
   for (const name of entries) {
@@ -85,11 +141,15 @@ async function copyTree(source, destination) {
       if (process.platform !== 'win32') await chmod(to, entry.mode & 0o777);
     } else if (entry.isFile()) {
       await mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
-      await copyFile(from, to, fsConstants.COPYFILE_EXCL);
-      if (process.platform !== 'win32') await (await import('node:fs/promises')).chmod(to, entry.mode & 0o777);
+      await copyRegularFile(from, to, entry, name);
     } else {
       throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source contains a non-regular file: ' + name);
     }
+  }
+  const sourceAfter = await lstat(source);
+  if (sourceAfter.isSymbolicLink() || !sourceAfter.isDirectory() ||
+      !sameFileIdentity(sourceBefore, sourceAfter)) {
+    throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source directory changed while being copied');
   }
 }
 
@@ -162,6 +222,63 @@ async function checkSqliteIntegrity(dataDirectory, files) {
   return databases.map((file) => file.path);
 }
 
+async function assertSqliteDatabasesClosed(dataDirectory, files) {
+  const databases = files.filter((file) => /\\.(?:sqlite|sqlite3|db)$/i.test(file.path));
+  for (const database of databases) {
+    const absolute = path.join(dataDirectory, ...normalizeManifestPath(database.path));
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      try {
+        const info = await lstat(absolute + suffix);
+        if (info.isSymbolicLink() || !info.isFile()) {
+          throw new BackupError('BACKUP_DATABASE_BUSY', 'SQLite journal sidecar is not a regular file: ' + database.path + suffix);
+        }
+        throw new BackupError('BACKUP_DATABASE_BUSY',
+          'SQLite journal sidecar exists; stop all GrokBot processes and close every database connection before backing up: ' +
+          database.path + suffix);
+      } catch (error) {
+        if (error instanceof BackupError) throw error;
+        if (error?.code !== 'ENOENT') throw new BackupError('BACKUP_DATABASE_BUSY', 'Cannot inspect SQLite journal sidecar for ' + database.path);
+      }
+    }
+  }
+}
+
+async function checkTaskArtifactIntegrity(dataDirectory, files) {
+  const fileMap = new Map(files.map((file) => [file.path, file]));
+  const databases = files.filter((file) => /\\.(?:sqlite|sqlite3|db)$/i.test(file.path));
+  for (const file of databases) {
+    const absolute = path.join(dataDirectory, ...normalizeManifestPath(file.path));
+    let database;
+    try {
+      database = new DatabaseSync(absolute, { readOnly: true });
+      const table = database.prepare(\"SELECT 1 AS found FROM sqlite_schema WHERE type='table' AND name='task_artifacts'\").get();
+      if (!table) continue;
+      const rows = database.prepare('SELECT sha256, byte_length AS byteLength FROM task_artifacts GROUP BY sha256, byte_length').all();
+      const parent = path.posix.dirname(file.path);
+      const artifactDirectory = parent === '.' ? 'task-artifacts' : parent + '/task-artifacts';
+      for (const row of rows) {
+        if (typeof row.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(row.sha256) ||
+            !Number.isSafeInteger(row.byteLength) || row.byteLength < 0) {
+          throw new BackupError('BACKUP_ARTIFACT_METADATA_INVALID', 'SQLite contains invalid task-artifact metadata');
+        }
+        const relativePath = artifactDirectory + '/' + row.sha256 + '.blob';
+        const artifact = fileMap.get(relativePath);
+        if (!artifact) {
+          throw new BackupError('BACKUP_ARTIFACT_MISSING', 'Backup is missing a task artifact referenced by SQLite: ' + relativePath);
+        }
+        if (artifact.size !== row.byteLength || artifact.sha256 !== row.sha256) {
+          throw new BackupError('BACKUP_ARTIFACT_INTEGRITY_ERROR', 'Task artifact size or digest does not match SQLite metadata: ' + relativePath);
+        }
+      }
+    } catch (error) {
+      if (error instanceof BackupError) throw error;
+      throw new BackupError('BACKUP_ARTIFACT_VERIFY_FAILED', 'Could not verify SQLite task artifacts for ' + file.path + ': ' + String(error?.message ?? error).slice(0, 300));
+    } finally {
+      try { database?.close(); } catch {}
+    }
+  }
+}
+
 async function readManifest(backupDirectory) {
   await assertRealDirectory(backupDirectory, 'BACKUP_NOT_FOUND');
   const manifestPath = path.join(backupDirectory, MANIFEST);
@@ -220,6 +337,7 @@ export async function verifyBackup(backupDirectory) {
     }
   }
   const sqliteDatabases = await checkSqliteIntegrity(dataDirectory, expected);
+  await checkTaskArtifactIntegrity(dataDirectory, expected);
   return {
     ok: true, format: FORMAT, version: VERSION,
     createdAt: manifest.createdAt, fileCount: expected.length,
@@ -251,6 +369,8 @@ export async function backupDirectory(sourceDirectory, backupDirectory) {
     if (error instanceof BackupError) throw error;
     if (error?.code !== 'ENOENT') throw error;
   }
+  const sourceFiles = await listFiles(source);
+  await assertSqliteDatabasesClosed(source, sourceFiles);
   await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
   const staging = destination + '.partial-' + randomUUID();
   try {
@@ -341,6 +461,7 @@ export async function restoreBackup(backupDirectory, targetDirectory) {
       }
     }
     const sqliteDatabases = await checkSqliteIntegrity(staging, manifest.files);
+    await checkTaskArtifactIntegrity(staging, restoredFiles);
     await rename(staging, target);
     return { ok: true, targetDirectory: target, restoredFiles: verified.fileCount, sqliteDatabases };
   } catch (error) {
