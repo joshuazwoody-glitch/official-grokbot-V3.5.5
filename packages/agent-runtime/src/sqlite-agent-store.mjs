@@ -500,7 +500,11 @@ export function createSqliteAgentStore(options = {}) {
       const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id = ? AND task_id = ?').get(agentId, taskId);
       if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
       const record = parseJson(row.record_json, 'Task record');
-      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) {
+      const terminal = new Set(['completed', 'failed', 'cancelled', 'blocked', 'manual_review', 'limit_reached']);
+      if (terminal.has(record.status) && Object.hasOwn(patch, 'status') && patch.status !== record.status) {
+        throw new AgentStoreError(record.status === 'cancelled' ? 'TASK_CANCELLED' : 'TASK_TERMINAL', 'A terminal task state cannot be overwritten');
+      }
+      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']), 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) {
         if (Object.hasOwn(patch, key)) record[key] = patch[key];
       }
       if (patch.event) {
@@ -518,10 +522,15 @@ export function createSqliteAgentStore(options = {}) {
     if (!Array.isArray(items)) throw new TypeError('History append must be an array');
     const db = await ready();
     return db.transaction((tx) => {
+      const now = clock();
       const active = tx.prepare(`SELECT 1 AS valid FROM task_leases WHERE agent_id=? AND task_id=?
         AND owner_id=? AND lease_id=? AND fencing_token=? AND expires_at>?`)
-        .get(agentId, lease?.taskId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, clock());
+        .get(agentId, lease?.taskId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, now);
       if (!active) throw new AgentStoreError('STALE_FENCE', 'History append rejected because the task lease is expired or fenced');
+      const row = tx.prepare('SELECT status FROM tasks WHERE agent_id=? AND task_id=?').get(agentId, lease.taskId);
+      if (!row || row.status !== 'running') {
+        throw new AgentStoreError(row?.status === 'cancelled' ? 'TASK_CANCELLED' : 'TASK_NOT_RUNNING', 'History append rejected because the task is not running');
+      }
       return appendHistoryInTransaction(tx, agentId, items);
     });
   }
@@ -533,11 +542,19 @@ export function createSqliteAgentStore(options = {}) {
       if (!row) return false;
       const record = parseJson(row.record_json, 'Task record');
       if (!['queued', 'running', 'interrupted'].includes(record.status)) return false;
+      const requiresReconciliation = (record.toolCalls ?? 0) > 0 ||
+        (record.events ?? []).some((event) => event?.type === 'tool.execution_committed');
       record.status = 'cancelled';
-      record.error = String(reason).slice(0, 500);
+      record.recoveryState = requiresReconciliation ? 'manual_review' : 'cancelled';
+      record.failureReason = String(reason).slice(0, 500);
+      record.error = record.failureReason;
       record.finishedAt = now;
       record.updatedAt = now;
-      record.events = [...(record.events ?? []), { type: 'task.cancel_requested', at: now }].slice(-200);
+      record.events = [...(record.events ?? []), {
+        type: 'task.cancel_requested', at: now, requiresReconciliation
+      }].slice(-200);
+      // Cancellation revokes the worker's fencing token in the same transaction.
+      tx.prepare('DELETE FROM task_leases WHERE agent_id=? AND task_id=?').run(agentId, taskId);
       tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?').run('cancelled', serialize(record), agentId, taskId);
       return true;
     });
@@ -648,7 +665,11 @@ export function createSqliteAgentStore(options = {}) {
       const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id=? AND task_id=?').get(agentId, taskId);
       if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
       const record = parseJson(row.record_json, 'Task record');
-      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) if (Object.hasOwn(patch, key)) record[key] = patch[key];
+      const terminal = new Set(['completed', 'failed', 'cancelled', 'blocked', 'manual_review', 'limit_reached']);
+      if (terminal.has(record.status) && Object.hasOwn(patch, 'status') && patch.status !== record.status) {
+        throw new AgentStoreError(record.status === 'cancelled' ? 'TASK_CANCELLED' : 'TASK_TERMINAL', 'A terminal task state cannot be overwritten');
+      }
+      for (const key of ['status', 'output', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) if (Object.hasOwn(patch, key)) record[key] = patch[key];
       if (patch.event) { record.events.push(redactSecrets(patch.event)); if (record.events.length > 200) record.events = record.events.slice(-200); }
       record.updatedAt = new Date().toISOString();
       tx.prepare('UPDATE tasks SET started_at=?, status=?, record_json=? WHERE agent_id=? AND task_id=?').run(record.startedAt, record.status, serialize(record), agentId, taskId);

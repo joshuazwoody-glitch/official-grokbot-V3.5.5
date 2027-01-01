@@ -237,6 +237,10 @@ export function createAgentRuntime(options = {}) {
           controller.abort(new Error('Task cancelled by another process'));
           throw controller.signal.reason;
         }
+        if (current && current.status !== 'running') {
+          controller.abort(new Error('Task is no longer running under this worker'));
+          throw controller.signal.reason;
+        }
         const renewed = await store.renewTaskLease({ ...lease, leaseMs: taskLeaseMs });
         if (!renewed) {
           controller.abort(new Error('Task lease expired or was fenced by another worker'));
@@ -328,6 +332,7 @@ export function createAgentRuntime(options = {}) {
               } else {
                 await store.updateTask(agentId, taskId, boundaryPatch);
               }
+              await assertLeaseActive();
               const result = await registry.invoke({
                 toolId: descriptor.id,
                 version: descriptor.version,
@@ -343,6 +348,7 @@ export function createAgentRuntime(options = {}) {
                 traceId: result.traceId,
                 errorCode: result.error?.code ?? null
               });
+              await assertLeaseActive();
             }
           }
           const outputItems = [{
