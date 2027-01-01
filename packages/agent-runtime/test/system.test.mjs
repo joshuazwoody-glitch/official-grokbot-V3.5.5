@@ -868,7 +868,7 @@ test('system initialization can retry after a legacy JSON import error is repair
 
 test('system delivers durable agent messages with idempotency keys and acknowledgement', async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-message-delivery-'));
-  const system = createGrokBotSystem({ dataDir });
+  const system = createGrokBotSystem({ dataDir, desktopManagerToken: TOKEN });
   t.after(async () => {
     await system.close();
     await fs.rm(dataDir, { recursive: true, force: true });
