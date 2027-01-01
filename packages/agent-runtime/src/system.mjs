@@ -194,11 +194,14 @@ export function createGrokBotSystem(options = {}) {
     if (recoveryTimer) return;
     recoveryTimer = setInterval(() => {
       if (recoverySweepPromise) return;
-      recoverySweepPromise = orchestratorAdapter.reconcileStalledTasks({
-        baseDelayMs: taskRetryBaseDelayMs,
-        maxDelayMs: taskRetryMaxDelayMs,
-        maxConcurrent: taskRecoveryConcurrency
-      }).catch(() => null).finally(() => { recoverySweepPromise = null; });
+      recoverySweepPromise = Promise.all([
+        orchestratorAdapter.reconcileStalledTasks({
+          baseDelayMs: taskRetryBaseDelayMs,
+          maxDelayMs: taskRetryMaxDelayMs,
+          maxConcurrent: taskRecoveryConcurrency
+        }),
+        dagScheduler.resumePending({ limit: 4, maxWaitMs: 1000 })
+      ]).catch(() => null).finally(() => { recoverySweepPromise = null; });
     }, taskRecoveryIntervalMs);
     recoveryTimer.unref?.();
   }
@@ -473,8 +476,9 @@ export function createGrokBotSystem(options = {}) {
         maxDelayMs: taskRetryMaxDelayMs,
         maxConcurrent: taskRecoveryConcurrency
       });
+      const dagRecovery = await dagScheduler.resumePending({ limit: 4, maxWaitMs: 1000 });
       startRecoveryLoop();
-      return { restoredAgents, restoredServers, failures, taskRecovery };
+      return { restoredAgents, restoredServers, failures, taskRecovery, dagRecovery };
     })();
     initializePromise = attempt.catch((error) => {
       // Store initialization and task reconciliation are retryable after an
@@ -550,6 +554,9 @@ export function createGrokBotSystem(options = {}) {
     startDelegationTask: (coordinatorAgentId, input, delegateOptions) =>
       orchestratorAdapter.startDelegationFromUser(coordinatorAgentId, input, delegateOptions),
     scheduleDag: (nodes, scheduleOptions) => dagScheduler.schedule(nodes, scheduleOptions),
+    resumeDag: (dagRunId, resumeOptions) => dagScheduler.resumeDag(dagRunId, resumeOptions),
+    resumePendingDagRuns: (resumeOptions) => dagScheduler.resumePending(resumeOptions),
+    listDagRuns: (runOptions) => agentStore.listDagRuns?.(runOptions) ?? Promise.resolve([]),
     cancelDelegation: (coordinatorAgentId, workerTaskId) =>
       orchestratorAdapter.cancel(coordinatorAgentId, workerTaskId),
     cancelTask: async (agentId, taskId, reason) => {

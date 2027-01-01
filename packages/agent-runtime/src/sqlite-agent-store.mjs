@@ -183,6 +183,7 @@ function makeTaskRecord(task) {
   if (!task || typeof task !== 'object' || Array.isArray(task)) throw new TypeError('Task must be an object');
   assertId(task.agentId, AGENT_ID, 'agent ID');
   assertId(task.taskId, TASK_ID, 'task ID');
+  if (task.dagRunId !== undefined && task.dagRunId !== null) assertId(task.dagRunId, TASK_ID, 'DAG run ID');
   const startedAt = task.startedAt ?? new Date().toISOString();
   let parentTask = null;
   if (task.parentTask !== undefined && task.parentTask !== null) {
@@ -697,6 +698,8 @@ export function createSqliteAgentStore(options = {}) {
       for (const row of rows) {
         const record = parseJson(row.record_json, 'Task record');
         if (!['interrupted', 'failed', 'stalled', 'limit_reached'].includes(record.status)) continue;
+        // DAG-owned tasks are retried or reconciled only by their fenced DAG scheduler.
+        if (record.dagRunId) continue;
         const liveLease = tx.prepare('SELECT 1 AS active FROM task_leases WHERE agent_id=? AND task_id=? AND expires_at>?')
           .get(row.agent_id, row.task_id, now);
         if (liveLease) continue;
@@ -1088,6 +1091,9 @@ export function createSqliteAgentStore(options = {}) {
         AND lease_id=? AND fencing_token=? AND lease_expires_at>?`)
         .get(dagRunId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, now);
       if (!dag) throw new AgentStoreError('STALE_DAG_FENCE', 'DAG task update rejected because scheduler ownership expired or changed');
+      const activeWorker = tx.prepare('SELECT 1 AS active FROM task_leases WHERE agent_id=? AND task_id=? AND expires_at>?')
+        .get(agentId, taskId, now);
+      if (activeWorker) throw new AgentStoreError('TASK_LEASE_ACTIVE', 'DAG scheduler cannot change a task while a worker lease is active');
       const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id=? AND task_id=?').get(agentId, taskId);
       if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'DAG task does not exist');
       const record = parseJson(row.record_json, 'Task record');

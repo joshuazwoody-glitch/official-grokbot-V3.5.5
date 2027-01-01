@@ -296,6 +296,8 @@ export function createDagScheduler(options = {}) {
         for (const node of graph) {
           const task = taskByKey.get(taskKey(node.agentId, node.taskId));
           if (!task || task.status !== 'queued') continue;
+          const activeLease = await store.getTaskLease(node.agentId, node.taskId);
+          if (activeLease?.active) continue;
           const dependencies = await Promise.all(node.dependencies.map((dependency) =>
             store.getTask(dependency.agentId, dependency.taskId)
           ));
@@ -355,6 +357,12 @@ export function createDagScheduler(options = {}) {
         const terminalFailure = currentTasks.some((task) =>
           task && TERMINAL_FAILURES.has(task.status)
         );
+        const activeWorkerIds = new Set();
+        for (const task of currentTasks) {
+          if (!task || !['queued', 'running', 'interrupted', 'stalled'].includes(task.status)) continue;
+          const workerLease = await store.getTaskLease(task.agentId, task.taskId);
+          if (workerLease?.active) activeWorkerIds.add(taskKey(task.agentId, task.taskId));
+        }
         if (currentTasks.every((task) => task?.status === 'completed')) {
           result = { tasks: currentTasks.map(taskSummary) };
           await store.updateDagRunWithFence(dagRunId, lease, {
@@ -366,7 +374,7 @@ export function createDagScheduler(options = {}) {
           });
           return { ok: true, dagRunId, status: 'completed', ...result };
         }
-        if (terminalFailure) {
+        if (terminalFailure && activeWorkerIds.size === 0) {
           result = { tasks: currentTasks.map(taskSummary) };
           await store.updateDagRunWithFence(dagRunId, lease, {
             status: 'failed', result,
@@ -422,7 +430,7 @@ export function createDagScheduler(options = {}) {
           continue;
         }
 
-        const running = currentTasks.some((task) => task?.status === 'running');
+        const running = currentTasks.some((task) => task?.status === 'running') || activeWorkerIds.size > 0;
         if (!running && !changed) {
           result = { tasks: currentTasks.map(taskSummary) };
           await store.updateDagRunWithFence(dagRunId, lease, {
