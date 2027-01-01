@@ -156,6 +156,8 @@ export function createGrokBotSystem(options = {}) {
     },
     maxSteps: options.maxSteps,
     maxToolCalls: options.maxToolCalls,
+    taskLeaseMs: options.taskLeaseMs,
+    taskHeartbeatIntervalMs: options.taskHeartbeatIntervalMs,
     onEvent: options.onRuntimeEvent
   });
 
@@ -506,6 +508,26 @@ export function createGrokBotSystem(options = {}) {
       orchestratorAdapter.startDelegationFromUser(coordinatorAgentId, input, delegateOptions),
     cancelDelegation: (coordinatorAgentId, workerTaskId) =>
       orchestratorAdapter.cancel(coordinatorAgentId, workerTaskId),
+    cancelTask: async (agentId, taskId, reason) => {
+      assertAgentId(agentId);
+      if (typeof taskId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(taskId)) throw new TypeError('Invalid task ID');
+      if (typeof agentStore.requestTaskCancellation !== 'function') throw new Error('Durable cross-process cancellation requires the SQLite agent store');
+      return agentStore.requestTaskCancellation(agentId, taskId, reason);
+    },
+    sendAgentMessage: (message) => {
+      if (typeof agentStore.sendAgentMessage !== 'function') throw new Error('Durable messaging requires the SQLite agent store');
+      return agentStore.sendAgentMessage(message);
+    },
+    receiveAgentMessages: (agentId, messageOptions) => {
+      assertAgentId(agentId);
+      if (typeof agentStore.receiveAgentMessages !== 'function') throw new Error('Durable messaging requires the SQLite agent store');
+      return agentStore.receiveAgentMessages(agentId, messageOptions);
+    },
+    acknowledgeAgentMessage: (agentId, messageId) => {
+      assertAgentId(agentId);
+      if (typeof agentStore.acknowledgeAgentMessage !== 'function') throw new Error('Durable messaging requires the SQLite agent store');
+      return agentStore.acknowledgeAgentMessage(agentId, messageId);
+    },
     reconcileStalledTasks: (reconcileOptions) =>
       orchestratorAdapter.reconcileStalledTasks(reconcileOptions),
     listAgentRoles: () => Object.entries(AGENT_ROLES).map(([id, value]) => ({

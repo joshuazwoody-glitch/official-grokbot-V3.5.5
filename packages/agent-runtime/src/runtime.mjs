@@ -101,6 +101,8 @@ export function createAgentRuntime(options = {}) {
   const buildSystemPrompt = options.systemPrompt ?? '';
   const maxSteps = options.maxSteps ?? 16;
   const maxToolCalls = options.maxToolCalls ?? 32;
+  const taskLeaseMs = options.taskLeaseMs ?? 30_000;
+  const taskHeartbeatIntervalMs = options.taskHeartbeatIntervalMs ?? Math.max(250, Math.floor(taskLeaseMs / 3));
   const onEvent = options.onEvent ?? (async () => {});
   const queues = new Map();
   const activeLeases = new Map();
@@ -108,6 +110,8 @@ export function createAgentRuntime(options = {}) {
 
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 64) throw new TypeError('maxSteps must be between 1 and 64');
   if (!Number.isInteger(maxToolCalls) || maxToolCalls < 1 || maxToolCalls > 128) throw new TypeError('maxToolCalls must be between 1 and 128');
+  if (!Number.isInteger(taskLeaseMs) || taskLeaseMs < 1000 || taskLeaseMs > 10 * 60_000) throw new TypeError('taskLeaseMs must be between 1000 and 600000');
+  if (!Number.isInteger(taskHeartbeatIntervalMs) || taskHeartbeatIntervalMs < 10 || taskHeartbeatIntervalMs >= taskLeaseMs) throw new TypeError('taskHeartbeatIntervalMs must be positive and shorter than taskLeaseMs');
 
   async function emit(event) {
     try { await onEvent(event); } catch { /* observability must not change tool authorization or execution */ }
@@ -148,7 +152,7 @@ export function createAgentRuntime(options = {}) {
       lease = await store.claimTaskLease({
         agentId, taskId, ownerId: 'p' + process.pid + '-' + randomUUID(),
         coordinatorId: request.parentTask?.agentId,
-        leaseMs: 30_000, maxPerWorker: 1, maxPerCoordinator: 2, maxGlobal: 4
+        leaseMs: taskLeaseMs, maxPerWorker: 1, maxPerCoordinator: 2, maxGlobal: 4
       });
       if (!lease.acquired) {
         request.signal?.removeEventListener('abort', abortFromCaller);
@@ -197,7 +201,7 @@ export function createAgentRuntime(options = {}) {
               controller.abort(new Error('Task cancelled by another process'));
               return;
             }
-            const renewed = await store.renewTaskLease({ ...lease, leaseMs: 30_000 });
+            const renewed = await store.renewTaskLease({ ...lease, leaseMs: taskLeaseMs });
             if (!renewed) {
               controller.abort(new Error('Task lease expired or was fenced by another worker'));
               return;
@@ -206,7 +210,7 @@ export function createAgentRuntime(options = {}) {
           } catch {
             controller.abort(new Error('Task lease heartbeat failed'));
           } finally { heartbeatBusy = false; }
-        }, 10_000);
+        }, taskHeartbeatIntervalMs);
         heartbeatTimer.unref?.();
       }
       await emit({ type: 'turn.started', agentId, taskId, at: startedAt });
@@ -337,7 +341,7 @@ export function createAgentRuntime(options = {}) {
       return { ok: status === 'completed', agentId, taskId, status, output: finalText, toolCalls };
     } catch (error) {
       const finishedAt = new Date().toISOString();
-      status = request.signal?.aborted ? 'cancelled' : 'failed';
+      status = signal.aborted ? 'cancelled' : 'failed';
       try {
         const patch = {
           status,
