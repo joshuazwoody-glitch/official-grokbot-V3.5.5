@@ -15,6 +15,14 @@ TRANSIENT_CHROMIUM_LINKS = {
     '.config/chromium/SingletonLock',
     '.config/chromium/SingletonSocket',
 }
+TRANSIENT_USER_SOCKETS = {
+    '.gnupg/S.gpg-agent',
+    '.gnupg/S.gpg-agent.browser',
+    '.gnupg/S.gpg-agent.extra',
+    '.gnupg/S.gpg-agent.ssh',
+    '.gnupg/S.gpg-agent.ldap',
+    '.gnupg/S.dirmngr',
+}
 
 
 def fail(message):
@@ -47,7 +55,7 @@ def export_volume():
     }, separators=(",", ":")).encode("utf-8")
     entries = 0
     total = 0
-    skipped_browser_locks = 0
+    skipped_runtime_entries = 0
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz", format=tarfile.PAX_FORMAT) as archive:
         metadata = tarfile.TarInfo(root_metadata_name)
         metadata.mode = 0o600
@@ -57,7 +65,7 @@ def export_volume():
         archive.addfile(metadata, io.BytesIO(root_metadata))
         entries += 1
         def visit(directory, prefix):
-            nonlocal entries, total, skipped_browser_locks
+            nonlocal entries, total, skipped_runtime_entries
             before = os.lstat(directory)
             if not stat.S_ISDIR(before.st_mode) or stat.S_ISLNK(before.st_mode):
                 fail("volume directory changed or contains a link")
@@ -78,9 +86,16 @@ def export_volume():
                     # root while running. They are process/socket coordination markers,
                     # not browser profile state. Never follow or restore them.
                     if relative in TRANSIENT_CHROMIUM_LINKS:
-                        skipped_browser_locks += 1
+                        skipped_runtime_entries += 1
                         continue
                     fail("volume contains a symbolic link: " + relative)
+                if stat.S_ISSOCK(st.st_mode):
+                    # GnuPG agent and dirmngr sockets are live IPC endpoints.
+                    # Never copy or recreate them; only exact standard paths are ignored.
+                    if relative in TRANSIENT_USER_SOCKETS:
+                        skipped_runtime_entries += 1
+                        continue
+                    fail("volume contains an unsupported special file: " + relative)
                 if stat.S_ISDIR(st.st_mode):
                     archive.addfile(tar_info(relative, st, True))
                     visit(full, relative)
@@ -117,7 +132,7 @@ def export_volume():
                 fail("directory changed during backup")
         visit(root, "")
     print(json.dumps({"ok": True, "entries": entries, "unpackedBytes": total,
-                      "skippedTransientChromiumLinks": skipped_browser_locks}), file=sys.stderr)
+                      "skippedTransientChromiumLinks": skipped_runtime_entries}), file=sys.stderr)
 
 
 def safe_parts(name):

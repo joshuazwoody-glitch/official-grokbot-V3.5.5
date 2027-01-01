@@ -110,6 +110,36 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
     assert not any(name.startswith('.config/chromium/Singleton') for name in names)
 `, chromiumArchive], { encoding: 'utf8', windowsHide: true, shell: false, timeout: 15_000 });
 
+  const socketVolume = volumeName();
+  await createVolume(socketVolume);
+  await seedVolume(socketVolume,
+    "mkdir -p /target/.gnupg && printf public-key-data > /target/.gnupg/pubring.kbx && " +
+    "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.bind('/target/.gnupg/S.gpg-agent')\"");
+  const socketArchive = path.join(parent, 'gnupg-socket.tar.gz');
+  const socketExport = await exportDockerVolume({
+    image, volume: socketVolume, destination: socketArchive
+  });
+  assert.ok(socketExport.bytes > 0);
+  await execFile('python3', ['-c', String.raw`
+import sys, tarfile
+with tarfile.open(sys.argv[1], 'r:gz') as archive:
+    names = set(archive.getnames())
+    assert '.gnupg/pubring.kbx' in names
+    assert not any(name.startswith('.gnupg/S.gpg-agent') for name in names)
+`, socketArchive], { encoding: 'utf8', windowsHide: true, shell: false, timeout: 15_000 });
+
+  const unknownSocketVolume = volumeName();
+  await createVolume(unknownSocketVolume);
+  await seedVolume(unknownSocketVolume,
+    "mkdir -p /target/.gnupg && python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.bind('/target/.gnupg/unknown.sock')\"");
+  await assert.rejects(
+    () => exportDockerVolume({
+      image, volume: unknownSocketVolume,
+      destination: path.join(parent, 'unknown-socket.tar.gz')
+    }),
+    { code: 'VOLUME_BACKUP_EXPORT_FAILED' }
+  );
+
   const hardlinkVolume = volumeName();
   await createVolume(hardlinkVolume);
   await seedVolume(hardlinkVolume, 'mkdir -p /target && printf sample > /target/file && ln /target/file /target/alias');
@@ -133,7 +163,7 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
     await assertEmpty(targetVolume);
   }
 
-  console.log('Docker named-volume archive security passed: arbitrary source-symlink/hard-link rejection, known transient Chromium-lock omission, traversal/symlink/hard-link archive rejection, and clean-target preservation.');
+  console.log('Docker named-volume archive security passed: arbitrary source-symlink/hard-link/socket rejection, exact Chromium/GnuPG transient runtime-entry omission, traversal/symlink/hard-link archive rejection, and clean-target preservation.');
 } finally {
   for (const volume of volumes.reverse()) {
     await docker(['volume', 'rm', '--force', volume]).catch(() => {});
