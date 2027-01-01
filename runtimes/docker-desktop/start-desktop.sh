@@ -39,7 +39,6 @@ chromium \
   --no-default-browser-check \
   --user-data-dir="$HOME/.config/chromium" \
   --remote-debugging-port=9222 \
-  --remote-allow-origins='*' \
   --proxy-server='http://grokbot-egress-proxy:3128' \
   --proxy-bypass-list='localhost;127.0.0.1;[::1]' \
   --start-maximized \

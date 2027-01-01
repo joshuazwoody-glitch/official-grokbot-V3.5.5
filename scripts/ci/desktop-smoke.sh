@@ -87,6 +87,12 @@ if [ "$USER_ID" != "10001" ]; then
   echo "Desktop is not running as the expected unprivileged UID: $USER_ID" >&2
   exit 1
 fi
+# Chromium must not be launched with an unrestricted DevTools Origin exception.
+if docker exec "$CONTAINER" sh -c 'tr "\\000" "\\n" <"/proc/$(cat /tmp/chromium.pid)/cmdline" | grep -Fqx -- "--remote-allow-origins=*"'; then
+  echo "Chromium has an unrestricted remote debugging Origin allowlist" >&2
+  exit 1
+fi
+
 node scripts/ci/playwright-smoke.mjs "$CDP_PORT"
 
 # Exercise the actual X11 input path inside this desktop container.
