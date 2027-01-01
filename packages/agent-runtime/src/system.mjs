@@ -167,7 +167,8 @@ export function createGrokBotSystem(options = {}) {
     registry,
     store: agentStore,
     getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
-    runTurn: (request) => runTurn(request)
+    runTurn: (request) => runTurn(request),
+    dispatchSpecialist: options.dispatchSpecialist
   });
   const dagScheduler = createDagScheduler({
     store: agentStore,

@@ -215,6 +215,10 @@ function httpError(response, statusCode, message) {
 export function createEgressProxyServer({ policy, lookup = dns.lookup } = {}) {
   const rules = normalizeEgressPolicy(policy ?? []);
   const server = http.createServer((request, client) => {
+    if (request.method === 'GET' && request.url === '/health') {
+      const body = JSON.stringify({ ok: true, service: 'grokbot-egress-proxy' });
+      return httpError(client, 200, body);
+    }
     let target;
     try {
       target = new URL(request.url);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  authorizeDestination, hostnameAllowed, isPublicAddress, normalizeEgressPolicy
+  authorizeDestination, createEgressProxyServer, hostnameAllowed, isPublicAddress, normalizeEgressPolicy
 } from './grokbot-egress-proxy.mjs';
 
 test('administrator allowlist accepts exact hosts and explicit subdomain wildcards only', () => {
@@ -96,4 +96,20 @@ test('DNS errors, empty answers, IP literals and unsupported ports fail closed',
   await assert.rejects(() => authorizeDestination('127.0.0.1', 443, rules, async () => [
     { address: '127.0.0.1', family: 4 }
   ]), { code: 'EGRESS_DENIED' });
+});
+
+
+test('proxy exposes a loopback health endpoint without granting destination access', async (t) => {
+  const server = createEgressProxyServer({ policy: [] });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const address = server.address();
+  const response = await fetch('http://127.0.0.1:' + address.port + '/health');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, service: 'grokbot-egress-proxy' });
+  const denied = await fetch('http://127.0.0.1:' + address.port + '/?x=1');
+  assert.equal(denied.status, 403);
 });

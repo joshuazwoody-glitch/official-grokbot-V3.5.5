@@ -79,6 +79,9 @@ function validateDependencies(value) {
 
 export function createAgentOrchestrator(options = {}) {
   const { registry, store, getAgentConfig, runTurn } = options;
+  // Production defaults to the existing in-process runtime. Tests and hosts may
+  // inject a process boundary while retaining the same durable task/lease model.
+  const dispatchSpecialist = options.dispatchSpecialist ?? runTurn;
   const createId = options.randomUUID ?? randomUUID;
   if (!registry || typeof registry.register !== 'function' || typeof registry.assignAgentTool !== 'function') {
     throw new TypeError('A central tool registry is required');
@@ -86,7 +89,7 @@ export function createAgentOrchestrator(options = {}) {
   if (!store || typeof store.getTask !== 'function' || typeof store.updateTask !== 'function') {
     throw new TypeError('Persistent agent task store is required');
   }
-  if (typeof getAgentConfig !== 'function' || typeof runTurn !== 'function') {
+  if (typeof getAgentConfig !== 'function' || typeof runTurn !== 'function' || typeof dispatchSpecialist !== 'function') {
     throw new TypeError('Agent configuration and runtime callbacks are required');
   }
 
@@ -230,7 +233,7 @@ export function createAgentOrchestrator(options = {}) {
             attempt: index + 1,
             dependencies
           });
-          result = await runTurn({
+          result = await dispatchSpecialist({
             agentId: workerAgentId, taskId: workerTaskId, input: input.task,
             signal: controller.signal,
             parentTask: { agentId: coordinatorAgentId, taskId: parentTaskId },
