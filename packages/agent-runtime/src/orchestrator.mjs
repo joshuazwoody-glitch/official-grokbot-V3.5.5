@@ -410,15 +410,72 @@ export function createAgentOrchestrator(options = {}) {
     return true;
   }
 
+  async function recoverInterruptedTasks(recoveryOptions = {}) {
+    if (typeof store.scheduleRecoverableTasks !== 'function' ||
+        typeof store.claimDueTaskRetries !== 'function' ||
+        typeof store.releaseTaskRetryClaim !== 'function') {
+      return { recoveredLeases: [], scheduled: [], claimed: [], outcomes: [], supported: false };
+    }
+    const now = recoveryOptions.now ?? Date.now();
+    const recoveredLeases = typeof store.recoverExpiredTaskLeases === 'function'
+      ? await store.recoverExpiredTaskLeases({ now }) : [];
+    const scheduled = await store.scheduleRecoverableTasks({
+      now,
+      baseDelayMs: recoveryOptions.baseDelayMs ?? 5000,
+      maxDelayMs: recoveryOptions.maxDelayMs ?? 60_000
+    });
+    const maxConcurrent = recoveryOptions.maxConcurrent ?? 2;
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 4) {
+      throw new TypeError('Recovery concurrency must be between 1 and 4');
+    }
+    const ownerId = 'recovery-' + process.pid + '-' + randomUUID();
+    const claims = await store.claimDueTaskRetries({
+      ownerId, now, limit: maxConcurrent, claimMs: recoveryOptions.claimMs ?? 60_000
+    });
+    const outcomes = await Promise.all(claims.map(async (task) => {
+      let config;
+      try {
+        config = await getAgentConfig(task.agentId);
+        if (!config) throw new Error('Task agent is not registered; retry remains queued for operator review');
+        const result = await runTurn({
+          agentId: task.agentId,
+          taskId: task.taskId,
+          input: task.input,
+          recoveryOwnerId: ownerId,
+          attempt: (task.attempt ?? 1) + 1,
+          maxAttempts: task.maxAttempts ?? 2,
+          parentTask: task.parentTask ?? null,
+          dependencies: task.dependencies ?? [],
+          assignedRole: task.assignedRole ?? config.role ?? null,
+          agentConfig: config
+        });
+        return {
+          agentId: task.agentId, taskId: task.taskId,
+          status: result?.status ?? 'unknown', ok: result?.ok === true
+        };
+      } catch (error) {
+        const reason = String(error?.message ?? error).slice(0, 1000);
+        await store.releaseTaskRetryClaim(task.agentId, task.taskId, ownerId, reason).catch(() => false);
+        const latest = await store.getTask(task.agentId, task.taskId).catch(() => null);
+        return {
+          agentId: task.agentId, taskId: task.taskId,
+          status: latest?.status ?? 'retry_wait', ok: false, error: reason
+        };
+      }
+    }));
+    return {
+      recoveredLeases, scheduled, claimed: claims.map(({ agentId, taskId, attempt }) => ({ agentId, taskId, attempt })),
+      outcomes, supported: true
+    };
+  }
+
   async function reconcileStalledTasks(reconcileOptions = {}) {
     const staleAfterMs = reconcileOptions.staleAfterMs ?? 10 * 60 * 1000;
     if (!Number.isInteger(staleAfterMs) || staleAfterMs < 30_000 || staleAfterMs > 24 * 60 * 60 * 1000) {
       throw new TypeError('staleAfterMs must be from 30 seconds to 24 hours');
     }
-    if (typeof store.listAllTasks !== 'function') return { stalled: [] };
-    const now = Date.now();
-    const recovered = typeof store.recoverExpiredTaskLeases === 'function'
-      ? await store.recoverExpiredTaskLeases({ now }) : [];
+    if (typeof store.listAllTasks !== 'function') return { stalled: [], recovery: { supported: false } };
+    const now = reconcileOptions.now ?? Date.now();
     const stalled = [];
     for (const task of await store.listAllTasks()) {
       if (task.status !== 'running') continue;
@@ -431,15 +488,17 @@ export function createAgentOrchestrator(options = {}) {
       const finishedAt = new Date(now).toISOString();
       await store.updateTask(task.agentId, task.taskId, {
         status: 'stalled',
-        error: 'Task heartbeat expired; inspect the workspace before reassigning.',
+        error: 'Task heartbeat expired; task requires recovery classification.',
+        failureReason: 'Task heartbeat expired; task requires recovery classification.',
         finishedAt,
         heartbeatAt: finishedAt,
         event: { type: 'task.stalled', at: finishedAt }
       });
       stalled.push({ agentId: task.agentId, taskId: task.taskId });
     }
-    return { stalled, recovered };
+    const recovery = await recoverInterruptedTasks(reconcileOptions);
+    return { stalled, recovery };
   }
 
-  return { register, assignAgent, invoke, delegateFromUser, startDelegationFromUser, cancel, reconcileStalledTasks };
+  return { register, assignAgent, invoke, delegateFromUser, startDelegationFromUser, cancel, reconcileStalledTasks, recoverInterruptedTasks };
 }
