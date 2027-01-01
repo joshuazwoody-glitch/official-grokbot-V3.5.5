@@ -600,7 +600,7 @@ export function createSqliteAgentStore(options = {}) {
       const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id=? AND task_id=?').get(agentId, taskId);
       if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
       const record = parseJson(row.record_json, 'Task record');
-      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt']) if (Object.hasOwn(patch, key)) record[key] = patch[key];
+      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) if (Object.hasOwn(patch, key)) record[key] = patch[key];
       if (patch.event) { record.events.push(redactSecrets(patch.event)); if (record.events.length > 200) record.events = record.events.slice(-200); }
       record.updatedAt = new Date().toISOString();
       tx.prepare('UPDATE tasks SET started_at=?, status=?, record_json=? WHERE agent_id=? AND task_id=?').run(record.startedAt, record.status, serialize(record), agentId, taskId);

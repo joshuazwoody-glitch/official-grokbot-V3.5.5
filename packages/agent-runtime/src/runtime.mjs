@@ -103,6 +103,7 @@ export function createAgentRuntime(options = {}) {
   const maxToolCalls = options.maxToolCalls ?? 32;
   const taskLeaseMs = options.taskLeaseMs ?? 30_000;
   const taskHeartbeatIntervalMs = options.taskHeartbeatIntervalMs ?? Math.max(250, Math.floor(taskLeaseMs / 3));
+  const taskMaxAttempts = options.taskMaxAttempts ?? 2;
   const onEvent = options.onEvent ?? (async () => {});
   const queues = new Map();
   const activeLeases = new Map();
@@ -112,6 +113,7 @@ export function createAgentRuntime(options = {}) {
   if (!Number.isInteger(maxToolCalls) || maxToolCalls < 1 || maxToolCalls > 128) throw new TypeError('maxToolCalls must be between 1 and 128');
   if (!Number.isInteger(taskLeaseMs) || taskLeaseMs < 1000 || taskLeaseMs > 10 * 60_000) throw new TypeError('taskLeaseMs must be between 1000 and 600000');
   if (!Number.isInteger(taskHeartbeatIntervalMs) || taskHeartbeatIntervalMs < 10 || taskHeartbeatIntervalMs >= taskLeaseMs) throw new TypeError('taskHeartbeatIntervalMs must be positive and shorter than taskLeaseMs');
+  if (!Number.isInteger(taskMaxAttempts) || taskMaxAttempts < 1 || taskMaxAttempts > 2) throw new TypeError('taskMaxAttempts must be between 1 and 2');
 
   async function emit(event) {
     try { await onEvent(event); } catch { /* observability must not change tool authorization or execution */ }
@@ -152,7 +154,8 @@ export function createAgentRuntime(options = {}) {
       lease = await store.claimTaskLease({
         agentId, taskId, ownerId: 'p' + process.pid + '-' + randomUUID(),
         coordinatorId: request.parentTask?.agentId,
-        leaseMs: taskLeaseMs, maxPerWorker: 1, maxPerCoordinator: 2, maxGlobal: 4
+        leaseMs: taskLeaseMs, maxPerWorker: 1, maxPerCoordinator: 2, maxGlobal: 4,
+        recoveryOwnerId: request.recoveryOwnerId
       });
       if (!lease.acquired) {
         request.signal?.removeEventListener('abort', abortFromCaller);
@@ -168,7 +171,7 @@ export function createAgentRuntime(options = {}) {
       dependencies: request.dependencies ?? [],
       assignedRole: request.assignedRole ?? request.agentConfig?.role ?? null,
       attempt: request.attempt ?? 1,
-      maxAttempts: request.maxAttempts ?? 1
+      maxAttempts: request.maxAttempts ?? taskMaxAttempts
     };
     const initialHistory = [{ role: 'user', content: request.input }];
     try {
@@ -181,13 +184,25 @@ export function createAgentRuntime(options = {}) {
           await store.appendHistory(agentId, initialHistory);
         }
       } else {
-        if (!['queued', 'running', 'interrupted', 'stalled'].includes(existingTask.status)) {
+        if (!['queued', 'running', 'retry_claimed'].includes(existingTask.status)) {
           throw new Error('Task is not eligible for execution: ' + existingTask.status);
         }
         if (lease && typeof store.updateTaskWithFence === 'function') {
+          const retrying = existingTask.status === 'retry_claimed';
+          const nextAttempt = retrying ? (existingTask.attempt ?? 1) + 1 : (existingTask.attempt ?? 1);
+          if (nextAttempt > (existingTask.maxAttempts ?? 1)) {
+            throw new Error('Task exhausted its configured retry attempts');
+          }
           await store.updateTaskWithFence(agentId, taskId, lease, {
             status: 'running', error: null, finishedAt: null, heartbeatAt: startedAt,
-            event: { type: 'task.reclaimed', at: startedAt, fencingToken: lease.fencingToken }
+            ...(retrying ? {
+              attempt: nextAttempt, recoveryState: 'running', nextRetryAt: null,
+              recoveryClaimOwner: null, recoveryClaimExpiresAt: null, failureReason: null
+            } : {}),
+            event: {
+              type: retrying ? 'task.retry_started' : 'task.reclaimed',
+              at: startedAt, fencingToken: lease.fencingToken, attempt: nextAttempt
+            }
           });
         }
       }
@@ -221,7 +236,7 @@ export function createAgentRuntime(options = {}) {
           controller.abort(new Error('Task cancelled by another process'));
           throw controller.signal.reason;
         }
-        const renewed = await store.renewTaskLease({ ...lease, leaseMs: 30_000 });
+        const renewed = await store.renewTaskLease({ ...lease, leaseMs: taskLeaseMs });
         if (!renewed) {
           controller.abort(new Error('Task lease expired or was fenced by another worker'));
           throw controller.signal.reason;
@@ -267,7 +282,7 @@ export function createAgentRuntime(options = {}) {
         }
 
         for (const call of calls) {
-          if (request.signal?.aborted) throw new Error('Turn cancelled');
+          if (signal.aborted) throw new Error('Turn cancelled');
           toolCalls++;
           if (toolCalls > maxToolCalls) {
             const limitOutput = {
