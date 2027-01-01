@@ -5,7 +5,7 @@
   const state = {
     token: sessionStorage.getItem('grokbot_runtime_token') || '',
     agents: [], roles: [], providers: [], tasks: [], approvals: [], mcpServers: [],
-    selectedAgent: '', currentAgent: null, runtime: null, currentView: 'overview', toastTimer: null
+    selectedAgent: '', currentAgent: null, runtime: null, currentView: 'workspace', toastTimer: null
   };
 
   function esc(value) {
@@ -65,11 +65,11 @@
     document.querySelectorAll('.view').forEach((item) => item.classList.toggle('active', item.id === 'view-' + view));
     document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('active', item.dataset.view === view));
     const titles = {
-      overview: 'Overview', agents: 'Agents', workspace: 'Agent workspace',
+      overview: 'Overview', agents: 'Agents', workspace: 'Chat',
       tasks: 'Tasks & history', providers: 'Models & providers', tools: 'Universal tools',
       mcp: 'MCP servers', approvals: 'Approvals', diagnostics: 'Diagnostics', settings: 'Settings'
     };
-    document.title = 'GrokBot · ' + (titles[view] || 'Control Room');
+    document.title = 'GrokBot · ' + (titles[view] || 'Workspace');
     if (view === 'workspace' || view === 'tools') refreshAgentDetails().catch((error) => toast(error.message));
     if (view === 'diagnostics') refreshDiagnostics().catch((error) => toast(error.message));
   }
@@ -273,6 +273,18 @@
       statusPill(task.status) + '</div>'
     ).join('') : '<div class="empty-state">No tasks for this agent.</div>';
   }
+
+  function renderChatHistory() {
+    const target = $('#chat-history-list');
+    if (!target) return;
+    const recent = state.tasks.filter((task) => task.input).slice(0, 8);
+    target.innerHTML = recent.length ? recent.map((task) =>
+      '<button type="button" class="chat-history-item" data-action="open-history" data-agent="' +
+      esc(task.agentId) + '" data-task="' + esc(task.taskId) + '" title="' + esc(task.input) + '">' +
+      esc(task.input.length > 34 ? task.input.slice(0, 34) + '…' : task.input) + '</button>'
+    ).join('') : '<p class="muted tiny">No saved task history yet.</p>';
+  }
+
   function populateDelegationTargets() {
     const role = $('#delegation-role')?.value || 'planner';
     const candidates = state.agents.filter((agent) =>
@@ -355,7 +367,7 @@
     $('#runtime-health').textContent = health.ok ? 'Online' : 'Unavailable';
     $('#runtime-health').className = 'pill ' + (health.ok ? 'success' : 'danger');
     $('#runtime-health-detail').textContent = 'Service ' + (health.service || 'runtime host') + ' · version ' + (health.version ?? 'unknown') + ' · ' + location.origin;
-    renderAgentList(); renderOverview(); renderTasks(); renderProviders(); renderApprovals(); renderMcp();
+    renderAgentList(); renderOverview(); renderTasks(); renderChatHistory(); renderProviders(); renderApprovals(); renderMcp();
     $('#runtime-origin').textContent = location.origin;
     if (state.selectedAgent) await refreshAgentDetails();
   }
@@ -401,6 +413,43 @@
     state.runtime = health; state.tasks = tasks.tasks || []; state.mcpServers = mcp.servers || [];
     renderDiagnostics();
   }
+
+  function appendChatMessage(role, content, label = '') {
+    const transcript = $('#chat-transcript');
+    transcript.querySelector('.chat-welcome')?.remove();
+    const message = document.createElement('div');
+    message.className = 'chat-message ' + role;
+    if (label) {
+      const heading = document.createElement('span');
+      heading.className = 'message-label';
+      heading.textContent = label;
+      message.append(heading);
+    }
+    const chunks = String(content ?? '').split(/```/);
+    chunks.forEach((chunk, index) => {
+      if (index % 2 === 1) {
+        const firstBreak = chunk.indexOf('\n');
+        const code = firstBreak >= 0 ? chunk.slice(firstBreak + 1) : chunk;
+        const wrapper = document.createElement('div');
+        wrapper.className = 'chat-code';
+        const pre = document.createElement('pre');
+        const codeNode = document.createElement('code');
+        codeNode.textContent = code.replace(/\n$/, '');
+        pre.append(codeNode);
+        const copy = document.createElement('button');
+        copy.type = 'button'; copy.dataset.action = 'copy-code'; copy.textContent = 'Copy code';
+        wrapper.append(pre, copy); message.append(wrapper);
+      } else if (chunk) {
+        const paragraph = document.createElement('p');
+        paragraph.textContent = chunk;
+        message.append(paragraph);
+      }
+    });
+    transcript.append(message);
+    transcript.scrollTop = transcript.scrollHeight;
+    return message;
+  }
+
   async function connect(token) {
     state.token = token;
     const health = await fetch('/health', { cache: 'no-store' }).then((response) => response.json());
@@ -420,6 +469,21 @@
     try { await connect(token); $('#runtime-token').value = ''; }
     catch (error) { state.token = ''; sessionStorage.removeItem('grokbot_runtime_token'); setConnected(false); setMessage('connect-message', error.message); }
   });
+  $('#new-chat').addEventListener('click', () => {
+    $('#chat-transcript').innerHTML = '<div class="chat-welcome"><div class="welcome-mark">G</div><h2>What would you like to work on?</h2><p>Start a fresh task with the selected agent. Earlier task runs remain in Chat history.</p></div>';
+    $('#chat-input').value = '';
+    $('#chat-input').focus();
+    switchView('workspace');
+  });
+  $('#theme-toggle').addEventListener('click', () => {
+    const light = document.body.classList.toggle('light-theme');
+    localStorage.setItem('grokbot_theme', light ? 'light' : 'dark');
+    $('#theme-toggle').textContent = light ? '☾ Dark' : '☼ Theme';
+  });
+  if (localStorage.getItem('grokbot_theme') === 'light') {
+    document.body.classList.add('light-theme');
+    $('#theme-toggle').textContent = '☾ Dark';
+  }
   $('#disconnect').addEventListener('click', () => {
     state.token = ''; sessionStorage.removeItem('grokbot_runtime_token');
     state.agents = []; state.tasks = []; state.providers = []; state.approvals = []; state.mcpServers = [];
@@ -465,31 +529,20 @@
     event.preventDefault();
     const input = $('#chat-input').value.trim();
     if (!state.selectedAgent || !input) return;
-    const transcript = $('#chat-transcript');
-    const userMessage = document.createElement('div');
-    userMessage.className = 'chat-message user';
-    userMessage.textContent = input;
-    transcript.append(userMessage);
+    appendChatMessage('user', input);
     $('#chat-input').value = '';
     const button = $('#chat-form button[type="submit"]');
-    button.disabled = true; button.textContent = 'Running…';
+    button.disabled = true; button.textContent = 'Working…';
     try {
       const result = await api('/agents/' + encodeURIComponent(state.selectedAgent) + '/turn', {
         method: 'POST', body: JSON.stringify({ input })
       });
-      const answer = document.createElement('div');
-      answer.className = 'chat-message agent';
-      const label = document.createElement('span');
-      label.className = 'message-label';
-      label.textContent = 'AGENT · ' + (result.result.status || 'completed');
-      const text = document.createElement('div');
-      text.textContent = result.result.output || '(No text output; inspect task events and artifacts.)';
-      answer.append(label, text); transcript.append(answer); transcript.scrollTop = transcript.scrollHeight;
+      appendChatMessage('agent', result.result.output || '(No text output; inspect task events and artifacts.)',
+        'AGENT · ' + (result.result.status || 'completed'));
       await refreshAll();
     } catch (error) {
-      const answer = document.createElement('div');
-      answer.className = 'chat-message agent'; answer.textContent = 'Task failed: ' + error.message; transcript.append(answer);
-    } finally { button.disabled = false; button.textContent = 'Send task'; }
+      appendChatMessage('agent', 'Task failed: ' + error.message, 'REQUEST FAILED');
+    } finally { button.disabled = false; button.innerHTML = 'Send <span aria-hidden="true">↑</span>'; }
   });
   $('#open-desktop').addEventListener('click', async () => {
     if (!state.selectedAgent) return;
@@ -713,7 +766,21 @@
     if (!action) return;
     const name = action.dataset.action;
     try {
-      if (name === 'provider-health') {
+      if (name === 'copy-code') {
+        const code = action.parentElement.querySelector('code')?.textContent || '';
+        await navigator.clipboard.writeText(code);
+        action.textContent = 'Copied';
+      } else if (name === 'open-history') {
+        const task = state.tasks.find((item) => item.taskId === action.dataset.task && item.agentId === action.dataset.agent);
+        if (!task) throw new Error('That task is no longer in the loaded history. Refresh and retry.');
+        state.selectedAgent = task.agentId;
+        $('#global-agent-select').value = task.agentId;
+        switchView('workspace');
+        await refreshAgentDetails();
+        $('#chat-transcript').innerHTML = '';
+        appendChatMessage('user', task.input || '(No saved input)');
+        appendChatMessage('agent', task.output || task.error || 'No saved output for this task.', 'SAVED TASK · ' + (task.status || 'unknown'));
+      } else if (name === 'provider-health') {
         const element = document.getElementById('provider-health-' + action.dataset.provider);
         element.textContent = 'Checking…';
         const result = await api('/providers/' + encodeURIComponent(action.dataset.provider) + '/health', { method: 'POST' });
