@@ -7,7 +7,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import {
-  createMcpSupervisor, McpError, validateMcpServerConfig, resolveAllowedWorkingDirectory
+  createMcpSupervisor, McpError, validateMcpServerConfig, resolveAllowedWorkingDirectory,
+  createSdkMcpConnectorFactory
 } from '../src/supervisor.mjs';
 
 function createFakeFactory() {
@@ -362,5 +363,94 @@ test('stdio working-directory allowlists resolve symlinks before authorizing pat
   await assert.rejects(
     () => resolveAllowedWorkingDirectory(inside, []),
     { code: 'MCP_STDIO_CWD_DENIED' }
+  );
+});
+
+
+test('stdio child receives only approved platform variables and explicitly referenced secrets', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-mcp-env-isolation-'));
+  const parentOnlyName = 'GROKBOT_PARENT_ONLY_SECRET';
+  const allowedName = 'GROKBOT_MCP_ALLOWED_SECRET';
+  const originalParentValue = process.env[parentOnlyName];
+  process.env[parentOnlyName] = 'parent-process-secret-must-not-leak';
+  let connector;
+  t.after(async () => {
+    await connector?.close().catch(() => {});
+    if (originalParentValue === undefined) delete process.env[parentOnlyName];
+    else process.env[parentOnlyName] = originalParentValue;
+    await fs.rm(parent, { recursive: true, force: true });
+  });
+
+  // Resolve module URLs from the test repo so the child can import the SDK
+  // even though it runs with cwd set to a separate approved temporary folder.
+  const serverModule = import.meta.resolve('@modelcontextprotocol/server');
+  const stdioModule = import.meta.resolve('@modelcontextprotocol/server/stdio');
+  const zodModule = import.meta.resolve('zod/v4');
+  const childSource = [
+    'import { McpServer } from ' + JSON.stringify(serverModule) + ';',
+    'import { StdioServerTransport } from ' + JSON.stringify(stdioModule) + ';',
+    'import * as z from ' + JSON.stringify(zodModule) + ';',
+    'const server = new McpServer({ name: "grokbot-env-isolation", version: "1.0.0" });',
+    'server.registerTool("inspect_env", { inputSchema: z.object({}) }, async () => ({',
+    '  content: [{ type: "text", text: JSON.stringify({',
+    '    approvedSecret: process.env.GROKBOT_MCP_ALLOWED_SECRET ?? null,',
+    '    parentOnlySecret: process.env.GROKBOT_PARENT_ONLY_SECRET ?? null,',
+    '    pathPresent: typeof process.env.PATH === "string" && process.env.PATH.length > 0',
+    '  }) }]',
+    '}));',
+    'await server.connect(new StdioServerTransport());'
+  ].join('\n');
+
+  const config = validateMcpServerConfig({
+    id: 'env-isolation',
+    name: 'Environment isolation test',
+    transport: 'stdio',
+    stdio: {
+      command: process.execPath,
+      args: ['--input-type=module', '-e', childSource],
+      cwd: parent,
+      trustAcknowledged: true,
+      executionBoundary: 'trusted-host',
+      environmentRefs: { [allowedName]: 'vault:agent-a:allowed' }
+    },
+    agentAccess: {
+      'agent-a': { tools: ['inspect_env'], resources: [], prompts: [], resourceTemplates: [] }
+    }
+  });
+
+  let resolverInput;
+  const factory = createSdkMcpConnectorFactory({
+    allowedWorkingDirectories: [parent],
+    resolveEnvironment: async (input) => {
+      resolverInput = input;
+      return { [allowedName]: 'explicitly-authorized-secret' };
+    }
+  });
+  connector = await factory({ config, agentId: 'agent-a', resolveSecret: async () => undefined });
+  const toolResult = await connector.client.callTool({ name: 'inspect_env', arguments: {} });
+  const observed = JSON.parse(toolResult.content[0].text);
+  assert.deepEqual(resolverInput, {
+    serverId: 'env-isolation',
+    agentId: 'agent-a',
+    environmentRefs: { [allowedName]: 'vault:agent-a:allowed' }
+  });
+  assert.equal(observed.approvedSecret, 'explicitly-authorized-secret');
+  assert.equal(observed.parentOnlySecret, null,
+    'arbitrary secrets in the GrokBot parent process must not be inherited by the MCP child');
+  assert.equal(observed.pathPresent, true,
+    'the child must still receive its narrow platform environment required to launch');
+  await connector.close();
+  connector = null;
+
+  const unsafeFactory = createSdkMcpConnectorFactory({
+    allowedWorkingDirectories: [parent],
+    resolveEnvironment: async () => ({
+      [allowedName]: 'explicitly-authorized-secret',
+      GROKBOT_UNDECLARED_SECRET: 'must-be-rejected'
+    })
+  });
+  await assert.rejects(
+    () => unsafeFactory({ config, agentId: 'agent-a', resolveSecret: async () => undefined }),
+    { code: 'MCP_STDIO_ENV_DENIED' }
   );
 });
