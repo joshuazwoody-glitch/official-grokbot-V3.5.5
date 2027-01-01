@@ -43,6 +43,8 @@ jobs:
         run: npm run desktop:build
       - name: Launch desktop and smoke-test noVNC
         run: bash scripts/ci/desktop-smoke.sh
+      - name: Run real two-container isolation and recovery smoke test
+        run: node scripts/ci/multidesktop-smoke.mjs
 
   windows-runtime-tests:
     runs-on: windows-latest
@@ -69,6 +71,20 @@ jobs:
         run: npm run host:test
       - name: Run MCP supervisor tests on Windows
         run: npm run mcp:test
+
+  dependency-security-audit:
+    name: Dependency vulnerability audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.3
+      - name: Install workspace dependencies without running package scripts
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Audit all direct and transitive dependencies
+        run: npm audit --audit-level=moderate
 
   minimum-node-sqlite:
     name: Minimum Node.js 22.22.3 (${{ matrix.os }})
