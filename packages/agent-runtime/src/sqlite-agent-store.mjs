@@ -581,7 +581,7 @@ export function createSqliteAgentStore(options = {}) {
     return db.transaction((tx) => {
       const active = tx.prepare(`SELECT 1 AS valid FROM task_leases WHERE agent_id=? AND task_id=?
         AND owner_id=? AND lease_id=? AND fencing_token=? AND expires_at>?`)
-        .get(agentId, taskId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, Date.now());
+        .get(agentId, taskId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, clock());
       if (!active) throw new AgentStoreError('STALE_FENCE', 'Task write rejected because its lease is expired or fenced by a newer owner');
       const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id=? AND task_id=?').get(agentId, taskId);
       if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
