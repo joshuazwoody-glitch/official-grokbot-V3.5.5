@@ -158,7 +158,6 @@ test('volume backup manifest rejects traversal and archive symlinks', async (t) 
     { code: 'VOLUME_BACKUP_ARCHIVE_UNSAFE' }
   );
 });
-\n
 test('Docker volume helper argv keeps validated image, command and volume mount as distinct ordered arguments', () => {
   const volume = 'grokbot-0123456789abcdef-home';
   const backup = buildVolumeHelperArgs({
