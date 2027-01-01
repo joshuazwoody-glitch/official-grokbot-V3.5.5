@@ -173,6 +173,34 @@ export function createGrokBotSystem(options = {}) {
     getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
     runTurn: (request) => runTurn(request)
   });
+  const taskRecoveryIntervalMs = options.taskRecoveryIntervalMs ?? 5000;
+  const taskRetryBaseDelayMs = options.taskRetryBaseDelayMs ?? 5000;
+  const taskRetryMaxDelayMs = options.taskRetryMaxDelayMs ?? 60_000;
+  const taskRecoveryConcurrency = options.taskRecoveryConcurrency ?? 2;
+  if (!Number.isInteger(taskRecoveryIntervalMs) || taskRecoveryIntervalMs < 250 || taskRecoveryIntervalMs > 60_000) {
+    throw new TypeError('taskRecoveryIntervalMs must be between 250 and 60000');
+  }
+  if (!Number.isInteger(taskRetryBaseDelayMs) || taskRetryBaseDelayMs < 100 || taskRetryBaseDelayMs > 10 * 60_000 ||
+      !Number.isInteger(taskRetryMaxDelayMs) || taskRetryMaxDelayMs < taskRetryBaseDelayMs || taskRetryMaxDelayMs > 60 * 60_000) {
+    throw new TypeError('Task retry backoff must be bounded between 100ms and 1 hour');
+  }
+  if (!Number.isInteger(taskRecoveryConcurrency) || taskRecoveryConcurrency < 1 || taskRecoveryConcurrency > 4) {
+    throw new TypeError('taskRecoveryConcurrency must be between 1 and 4');
+  }
+  let recoveryTimer = null;
+  let recoverySweepPromise = null;
+  function startRecoveryLoop() {
+    if (recoveryTimer) return;
+    recoveryTimer = setInterval(() => {
+      if (recoverySweepPromise) return;
+      recoverySweepPromise = orchestratorAdapter.reconcileStalledTasks({
+        baseDelayMs: taskRetryBaseDelayMs,
+        maxDelayMs: taskRetryMaxDelayMs,
+        maxConcurrent: taskRecoveryConcurrency
+      }).catch(() => null).finally(() => { recoverySweepPromise = null; });
+    }, taskRecoveryIntervalMs);
+    recoveryTimer.unref?.();
+  }
 
   async function registerAgent(agentId, config = {}) {
     assertAgentId(agentId);
@@ -439,7 +467,12 @@ export function createGrokBotSystem(options = {}) {
           failures.push({ serverId: config.id, stage: 'mcp-restore', error: String(error?.message ?? error).slice(0, 500) });
         }
       }
-      const taskRecovery = await orchestratorAdapter.reconcileStalledTasks();
+      const taskRecovery = await orchestratorAdapter.reconcileStalledTasks({
+        baseDelayMs: taskRetryBaseDelayMs,
+        maxDelayMs: taskRetryMaxDelayMs,
+        maxConcurrent: taskRecoveryConcurrency
+      });
+      startRecoveryLoop();
       return { restoredAgents, restoredServers, failures, taskRecovery };
     })();
     initializePromise = attempt.catch((error) => {
@@ -486,6 +519,9 @@ export function createGrokBotSystem(options = {}) {
   }
 
   async function close() {
+    if (recoveryTimer) clearInterval(recoveryTimer);
+    recoveryTimer = null;
+    await recoverySweepPromise?.catch(() => null);
     approvalBroker.rejectAll();
     await browserAdapter.close();
     for (const server of supervisor.listServers()) {
@@ -589,6 +625,8 @@ export function createGrokBotSystem(options = {}) {
     },
     reconcileStalledTasks: (reconcileOptions) =>
       orchestratorAdapter.reconcileStalledTasks(reconcileOptions),
+    recoverInterruptedTasks: (recoveryOptions) =>
+      orchestratorAdapter.recoverInterruptedTasks(recoveryOptions),
     listAgentRoles: () => Object.entries(AGENT_ROLES).map(([id, value]) => ({
       id, description: value.description, capabilities: value.capabilities
     })),

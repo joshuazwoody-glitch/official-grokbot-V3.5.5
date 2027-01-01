@@ -325,7 +325,7 @@ export function createAgentOrchestrator(options = {}) {
     await store.createTask({
       agentId: coordinatorAgentId, taskId: parentTaskId,
       input: 'Manual delegation: ' + String(input?.task ?? '').slice(0, 4000),
-      status: 'running', startedAt, assignedRole: 'coordinator'
+      status: 'running', startedAt, assignedRole: 'coordinator', maxAttempts: 1
     });
     try {
       const result = await invoke(coordinatorAgentId, parentTaskId, input, delegateOptions.signal);

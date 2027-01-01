@@ -645,13 +645,16 @@ export function createSqliteAgentStore(options = {}) {
     }
     const db = await ready();
     return db.transaction((tx) => {
-      const rows = tx.prepare("SELECT agent_id, task_id, record_json FROM tasks WHERE status IN ('interrupted', 'failed') ORDER BY started_at").all();
+      const rows = tx.prepare("SELECT agent_id, task_id, record_json FROM tasks WHERE status IN ('interrupted', 'failed', 'stalled', 'limit_reached') ORDER BY started_at").all();
       const scheduled = [];
       for (const row of rows) {
         const record = parseJson(row.record_json, 'Task record');
-        if (!['interrupted', 'failed'].includes(record.status)) continue;
+        if (!['interrupted', 'failed', 'stalled', 'limit_reached'].includes(record.status)) continue;
+        const liveLease = tx.prepare('SELECT 1 AS active FROM task_leases WHERE agent_id=? AND task_id=? AND expires_at>?')
+          .get(row.agent_id, row.task_id, now);
+        if (liveLease) continue;
         const reason = String(record.error ?? record.failureReason ?? 'Task execution did not complete').slice(0, 1000);
-        const sideEffect = (record.events ?? []).some((event) => event?.type === 'tool.execution_committed');
+        const sideEffect = (record.toolCalls ?? 0) > 0 || (record.events ?? []).some((event) => event?.type === 'tool.execution_committed');
         const at = new Date(now).toISOString();
         if (sideEffect) {
           record.status = 'manual_review';
