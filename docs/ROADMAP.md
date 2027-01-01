@@ -11,14 +11,14 @@
 | 6 — Provider routing | Ten provider IDs, OpenAI-compatible and Anthropic protocols, model metadata, selection, health, streaming, usage and fallback | Automated provider/router and host tests pass in the latest full CI | Validate real credentials/model availability separately; add further providers only with tested adapters |
 | 7 — Dashboard | Same-origin UI for agents, viewer, chat, workspaces, tasks, providers, tools, MCP, approvals and diagnostics | Connected UI and authenticated host routes are in the CI-tested branch | Browser end-to-end testing and live Windows viewer/takeover validation |
 | 8 — Memory and marketplace | Provenance-aware memory, artifacts, skills and extension review | Not implemented as a complete subsystem | Build after durable persistence and authorization foundations |
-| 9 — Security/reliability | Threat review, input tests, dependency checks, rate limits, backups and operational recovery | Baseline controls and regression tests exist | Egress controls, quotas, stronger isolation, retention, backup/restore and broader adversarial tests |
+| 9 — Security/reliability | Threat review, input tests, dependency checks, rate limits, backups and operational recovery | Baseline controls plus artifact-directory symlink and pathname-chmod hardening committed; latest CI pending | Complete repository-wide audit, egress controls, quotas, stronger isolation, retention, backup/restore and broader adversarial tests |
 | 10 — Windows packaging | One-click install/start/stop, status, update and diagnostics | Launchers and PowerShell checks pass Windows CI | Run clean install, live Docker, desktop viewer, recovery and update tests on the target Windows 11 host |
 
 ## Verified checkpoint — 2027-01-01
 
 Branch: `phase-0-docs-desktop-poc`
 
-Current implementation HEAD at documentation update: `bb82bf6e547f3b02edca3fabc326b1a9e0c5a861`.
+Current implementation HEAD at documentation update: `2f483de7786cc26c84fc32c91ce902ce2964464c`.
 
 Latest completed full CI: [53079167073](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079167073) — **SUCCESS** on Linux and Windows, exact Node.js 22.22.3 jobs on both platforms, Docker image build and live X11/noVNC smoke. That run covered runtime lease integration and the DAG scheduler at commit `4823eb9`. Current-head workflow [53079866761](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079866761) passed its Linux/Windows software suites and exact-minimum Node.js jobs; its Docker/noVNC portion was still running at this documentation checkpoint.
 

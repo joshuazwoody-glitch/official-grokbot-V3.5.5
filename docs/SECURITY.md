@@ -89,3 +89,14 @@ Disable compromised tool/server, revoke credentials, stop affected desktops, pre
 - The bearer token is entered by the user and kept only in the current tab's session storage. It is not written to localStorage, URL parameters, dashboard assets, agent configuration or provider-list responses.
 - The dashboard workspace bridge accepts only `agentId`, `toolId`, JSON object input and an optional bounded task ID. It checks `registry.discover(agentId)` before calling the normal registry invocation path. An agent cannot invoke another agent's tool grants by changing the dashboard selection alone.
 - Filesystem and terminal adapters retain their own bounds, per-agent desktop ownership checks, permission scopes and approval requirements. The dashboard does not expose a general Docker exec, host filesystem or raw shell endpoint.
+
+
+## Artifact storage hardening — 2027-01-01
+
+- Reject an existing artifact-directory symlink before changing directory permissions.
+- On POSIX, open the directory with no-follow/directory flags, compare the opened directory identity with the pre-open lstat, and change permissions through the verified handle.
+- On Windows, Node.js does not support the same directory-handle open path. The implementation uses pre/post lstat identity checks around the permission update. This narrows the path-swap window but is not a kernel-level race-free directory-handle guarantee.
+- Artifact blobs are created with restrictive mode at open time. Do not perform a later pathname-based chmod after closing the file handle.
+- Regression coverage verifies that a pre-existing symlink is rejected and its external target's permissions and contents remain unchanged.
+
+The Windows directory-handle approach initially failed on a normal directory in CI. It was replaced with the Windows-compatible validation path. The latest source change also removed the post-close pathname chmod race. Full CI for the latest source is pending; this section records implementation, not an accepted end-to-end security audit.

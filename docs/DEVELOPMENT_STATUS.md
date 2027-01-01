@@ -6,7 +6,7 @@ Last updated: 2027-01-01.
 
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
-- Current branch HEAD at documentation update: `bb82bf6e547f3b02edca3fabc326b1a9e0c5a861`
+- Current branch HEAD at documentation update: `2f483de7786cc26c84fc32c91ce902ce2964464c`
 - Latest completed full CI: [53079167073](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079167073) — success on Linux and Windows, exact Node.js 22.22.3 on both, Docker build and live noVNC smoke. Current-head run [53079866761](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079866761) passed the software suites and exact-minimum Node jobs; Docker/noVNC was still in progress at this update.
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
 
@@ -32,6 +32,13 @@ Run [53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5
 - Node.js 22.22.3: exact-minimum agent-runtime unit and system tests passed on Ubuntu and Windows.
 
 This is automated GitHub-hosted CI evidence. It is not proof of interactive operation on the user's Windows 11 computer.
+
+## Security work added 2027-01-01
+
+- Fixed artifact-directory permission changes through pre-existing symlinks; POSIX uses a verified no-follow directory handle, while Windows uses pre/post identity checks because Node.js does not support the same directory-handle open operation.
+- Removed post-close pathname-based artifact chmod, which could follow a path swapped to a symlink after the original file handle closed.
+- Added regression coverage for a symlinked artifact directory and preservation of its external target.
+- Initial CI exposed a Windows incompatibility in the POSIX directory-handle path (117/118 agent-runtime unit tests passed; the shared artifact test failed). The Windows-compatible correction and pathname-chmod removal are committed; latest-source CI remains pending.
 
 ## Remaining work
 

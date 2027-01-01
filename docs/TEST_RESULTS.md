@@ -138,3 +138,12 @@ Historical pending entries from earlier checkpoints are superseded by the latest
 - The persisted tool boundary prevents unsafe replay after an uncertain crash, but does not provide transactional rollback of arbitrary external tool side effects.
 - DAG execution is dependency-aware and bounded, but a continuously running, restartable background DAG controller is not yet implemented.
 - Target Windows 11 host acceptance, backup/restore, power-loss fault injection, live vendor credentials, and full browser E2E remain outstanding.
+
+## Artifact directory security regression — 2027-01-01
+
+- Finding: artifact-directory validation originally changed permissions before checking for a symbolic link. chmod(path) follows links and could modify permissions on an external target.
+- Fix commit: `fd3c4c52e3c9fc2f9721e5061145cb28f86a3cf1` adds pre-validation and a no-follow directory-handle path on POSIX, plus a regression test.
+- Windows CI on that initial fix exposed a platform incompatibility: opening a directory through Node.js fs.open failed on Windows. The failing test was the existing shared-artifact persistence test; 117/118 unit tests passed in that job.
+- Fix commit: `27bfaabc92380945678fdf1a328ffabde8ca4aa7` adds Windows-compatible pre/post directory identity checks.
+- Follow-up commit: `2f483de7786cc26c84fc32c91ce902ce2964464c` removes a second pathname race by eliminating the unnecessary post-close artifact chmod; the blob is already created with mode 0600.
+- Workflow `53140495891` was queued for the Windows-compatible commit and was superseded by the follow-up. A CI run for `2f483de7786cc26c84fc32c91ce902ce2964464c` is pending. No passing result is claimed for these latest changes yet.

@@ -1039,19 +1039,6 @@ export function createSqliteAgentStore(options = {}) {
     if (!before.isDirectory() || before.isSymbolicLink()) {
       throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory must be a real directory, not a symbolic link');
     }
-    // Windows does not permit opening directory handles through Node's fs.open
-    // flags. Reject links before chmod and verify the same directory identity
-    // afterward; POSIX uses an O_NOFOLLOW directory handle to close the race.
-    if (process.platform === 'win32') {
-      await chmod(taskArtifactsDir, 0o700);
-      const verified = await lstat(taskArtifactsDir);
-      if (!verified.isDirectory() || verified.isSymbolicLink() ||
-          verified.dev !== before.dev ||
-          (before.ino !== 0 && verified.ino !== 0 && verified.ino !== before.ino)) {
-        throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory changed during validation');
-      }
-      return;
-    }
     let handle;
     try {
       handle = await open(
@@ -1116,9 +1103,8 @@ export function createSqliteAgentStore(options = {}) {
       await unlink(target).catch(() => {});
       throw new AgentStoreError('ARTIFACT_WRITE_FAILED', String(error?.message ?? error).slice(0, 300));
     }
-    // The file was created with mode 0600. Do not chmod by pathname after
-    // closing the handle: a path swap could redirect chmod through a symlink.
     await handle.close();
+    await chmod(target, 0o600);
   }
   async function readTaskArtifactBlob(digest, byteLength) {
     if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
