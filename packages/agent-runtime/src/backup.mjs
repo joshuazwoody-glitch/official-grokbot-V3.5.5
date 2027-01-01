@@ -223,7 +223,7 @@ async function checkSqliteIntegrity(dataDirectory, files) {
 }
 
 async function assertSqliteDatabasesClosed(dataDirectory, files) {
-  const databases = files.filter((file) => /\\.(?:sqlite|sqlite3|db)$/i.test(file.path));
+  const databases = files.filter((file) => /\.(?:sqlite|sqlite3|db)$/i.test(file.path));
   for (const database of databases) {
     const absolute = path.join(dataDirectory, ...normalizeManifestPath(database.path));
     for (const suffix of ['-wal', '-shm', '-journal']) {
@@ -245,7 +245,7 @@ async function assertSqliteDatabasesClosed(dataDirectory, files) {
 
 async function checkTaskArtifactIntegrity(dataDirectory, files) {
   const fileMap = new Map(files.map((file) => [file.path, file]));
-  const databases = files.filter((file) => /\\.(?:sqlite|sqlite3|db)$/i.test(file.path));
+  const databases = files.filter((file) => /\.(?:sqlite|sqlite3|db)$/i.test(file.path));
   for (const file of databases) {
     const absolute = path.join(dataDirectory, ...normalizeManifestPath(file.path));
     let database;
