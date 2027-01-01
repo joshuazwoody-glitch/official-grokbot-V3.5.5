@@ -157,6 +157,11 @@ The following items remain OPEN and must not be treated as completed security co
 Operational rule for the Windows testing phase: single-user, trusted-local use only. Keep all service ports bound to loopback, do not use port forwarding, do not share viewer URLs, and do not run untrusted code or agents. The new root-level `SECURITY.md` points to this canonical detailed security model.
 
 
-## Final security verification update
+## Final security verification update — 2027-01-01
 
-Full workflow [53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651) passed on commit `8397183edb4d7c8f291927363466cda015bc95e0`. The desktop smoke now verifies Chromium is not launched with the wildcard `--remote-allow-origins=*` exception and confirms Playwright CDP connection still works. This does not close the separate viewer-gateway gap: noVNC remains without per-viewer authentication, CDP is still host-loopback published rather than manager-only, and Chromium still uses `--no-sandbox`.
+- Source and Windows preflight commit `5ed291ccab795172cde8370ae66fc56bd0c502dc` passed full workflow [53206737297](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53206737297), rerun attempt 2, all five jobs.
+- Chromium's wildcard `--remote-allow-origins=*` exception is absent and the noVNC/Playwright smoke passes without it.
+- Real-Docker CI verifies per-agent internal networks, default-deny egress, private/metadata/direct-route bypass rejection, cross-agent denial and fail-closed proxy behavior.
+- Still NOT implemented: authenticated per-desktop viewer gateway/tickets, WebSocket Origin/session authentication, revocation, manager-only CDP and removal of host-loopback CDP publication.
+- Chromium still launches with `--no-sandbox`; the current non-root/cap-drop/no-new-privileges container configuration has not demonstrated a working Chromium sandbox. Do not add privileges to force it.
+- Docker shares the host kernel. Physical Windows 11 acceptance has not been performed.

@@ -261,10 +261,13 @@ The source-level evaluation is pinned to [NVIDIA/NOCA commit 3e901c089916543881f
 ## Acceptance boundaries still open
 
 - Physical Windows 11/Docker Desktop host acceptance has NOT been run.
-- Full model-driven Quinn/coordinator-to-specialist Docker workflow with independent processes, a worker crash, durable messaging, artifact sharing, dependency resume, reconciliation and final assembly remains unaccepted.
-- Enforceable outbound egress policy, DNS rebinding-resistant network enforcement, per-viewer noVNC authentication and Chromium sandbox hardening remain open.
+- Authenticated per-desktop viewer gateway, single-use/revocable tickets, WebSocket Origin/session authentication, manager-only CDP and removal of host-loopback CDP publication are NOT implemented.
+- Chromium still uses `--no-sandbox`; sandbox enablement under the current container restrictions is not verified.
+- Full dashboard browser user-flow Playwright E2E is NOT implemented.
+- Real multi-process coordinator/specialist Docker acceptance PASSES with deterministic fixtures; live vendor model-driven coordination is NOT verified.
+- Real-Docker CI verifies default-deny egress, per-agent policy, private/metadata/direct-route bypass rejection, cross-agent denial, allowlisted HTTPS/port enforcement and fail-closed proxy recovery. DNS-rebinding resistance has not been independently accepted.
 - Power-loss fault injection and end-to-end rollback of arbitrary external effects are not proven.
-- Real live cloud-provider credentials/models and complete dashboard user-flow E2E remain untested.
+- Live cloud-provider credentials/models are not tested.
 
 
 ## Current final handoff workflow — 2027-01-01
@@ -305,3 +308,13 @@ These acceptance results supersede earlier statements in this file that Docker n
 - Physical Windows 11/Docker Desktop acceptance remains NOT RUN.
 
 The Windows operator checklist is [WINDOWS_TESTING_CHECKLIST.md](../WINDOWS_TESTING_CHECKLIST.md) (this docs folder) or [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md) from the repository root. PR #1 remains OPEN, DRAFT and UNMERGED.
+
+
+## Latest verified installer checkpoint — 2027-01-01
+
+- Commit: `5ed291ccab795172cde8370ae66fc56bd0c502dc`.
+- Workflow [53206737297](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53206737297), rerun attempt 2: SUCCESS, all five jobs.
+- Linux: desktop manager, tools, agent unit/system, runtime host, MCP, Docker image build, desktop/noVNC Playwright smoke, two-container isolation/recovery, multi-agent crash recovery and volume archive security passed.
+- Windows: PowerShell syntax/launcher/preflight static checks and software suites passed. Minimum Node.js 22.22.3 passed on Ubuntu and Windows; dependency audit passed.
+- Installer preflight checks Windows build, disk space, HTTPS connectivity, WSL status/version, firmware virtualization reporting and default-port conflicts. It requests UAC for WSL installation when needed, then requires a rerun after any reboot. Docker Desktop/Linux Engine verification is explicit.
+- These are CI results. Physical Windows 11/Docker Desktop testing remains NOT RUN.

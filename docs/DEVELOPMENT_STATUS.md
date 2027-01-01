@@ -123,7 +123,7 @@ Windows checklist added in commit: `4892ed3562925987171b64d819091c57dd8422fa`.
 Windows operator runbook: [WINDOWS_TESTING_CHECKLIST.md](../WINDOWS_TESTING_CHECKLIST.md) (from docs) / [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md) (from repository root).
 PR #1 remains OPEN, DRAFT, and UNMERGED.
 
-Latest completed full workflow: [run 53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651) — SUCCESS on `8397183edb4d7c8f291927363466cda015bc95e0`. Its five jobs passed: Linux desktop/software/Docker acceptance, Windows software and PowerShell validation, dependency audit, and exact Node.js 22.22.3 unit/system suites on Ubuntu and Windows. The checklist-only commit `4892ed3` has its own workflow queued as [run 53202707592](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53202707592); do not call that run passed until GitHub reports success.
+Latest source and Windows installer commit `5ed291ccab795172cde8370ae66fc56bd0c502dc` passed full workflow [53206737297](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53206737297), rerun attempt 2, all five jobs. The first attempt exposed one intermittent cross-process cancellation unit-test failure; the failed Linux job was rerun and passed all software, Docker build, noVNC, multi-container, multi-agent and volume-archive steps. Windows and both exact Node.js 22.22.3 suites plus dependency audit passed.
 
 ### Evidence boundaries
 
@@ -150,3 +150,13 @@ The Windows checklist's first recommended sequence is install → start → stat
 - Physical Windows 11/Docker Desktop acceptance remains NOT RUN.
 
 The Windows operator checklist is [WINDOWS_TESTING_CHECKLIST.md](../WINDOWS_TESTING_CHECKLIST.md) (this docs folder) or [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md) from the repository root. PR #1 remains OPEN, DRAFT and UNMERGED.
+
+
+## Latest verified installer checkpoint — 2027-01-01
+
+- Commit: `5ed291ccab795172cde8370ae66fc56bd0c502dc`.
+- Workflow [53206737297](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53206737297), rerun attempt 2: SUCCESS, all five jobs.
+- Linux: desktop manager, tools, agent unit/system, runtime host, MCP, Docker image build, desktop/noVNC Playwright smoke, two-container isolation/recovery, multi-agent crash recovery and volume archive security passed.
+- Windows: PowerShell syntax/launcher/preflight static checks and software suites passed. Minimum Node.js 22.22.3 passed on Ubuntu and Windows; dependency audit passed.
+- Installer preflight checks Windows build, disk space, HTTPS connectivity, WSL status/version, firmware virtualization reporting and default-port conflicts. It requests UAC for WSL installation when needed, then requires a rerun after any reboot. Docker Desktop/Linux Engine verification is explicit.
+- These are CI results. Physical Windows 11/Docker Desktop testing remains NOT RUN.

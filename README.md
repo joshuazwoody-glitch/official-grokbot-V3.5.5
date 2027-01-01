@@ -89,4 +89,9 @@ The current Docker backend uses an internal-only per-desktop network and a defau
 
 ## Verified final checkpoint
 
-The current source baseline `8397183edb4d7c8f291927363466cda015bc95e0` passed full CI run [53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651), including Windows, Linux, minimum Node.js 22.22.3, dependency audit and real Docker acceptance. The CI removed the wildcard Chromium CDP Origin exception and verified Playwright still connects. Physical Windows 11 acceptance remains the next step; follow [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md).
+The Windows installer now runs a host preflight for Windows 11 build, disk space, HTTPS connectivity, WSL state, virtualization reporting and default-port conflicts; it requests UAC for supported WSL installation when needed, verifies Linux Docker Engine, and builds the desktop image. It does not change firmware settings or reboot automatically. Source and installer commit `5ed291ccab795172cde8370ae66fc56bd0c502dc` passed full workflow [53206737297](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53206737297) on rerun attempt 2, all five jobs. Physical Windows 11 acceptance remains the next step; follow [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md).
+
+
+## Latest installer and CI checkpoint
+
+Commit `5ed291ccab795172cde8370ae66fc56bd0c502dc` passed workflow [53206737297](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53206737297), rerun attempt 2, all five jobs. The Windows installer now performs prerequisite preflight and WSL/Docker verification. See the updated Windows checklist. Physical laptop acceptance remains outstanding.

@@ -13,7 +13,7 @@ if (-not (Test-GrokBotNode)) {
   Write-Host 'Installing Node.js LTS (>=22.22.3)...'
   & winget install --exact --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements
   if ($LASTEXITCODE -ne 0) { throw 'Node.js installation failed. Install Node.js >=22.22.3 and rerun install.bat.' }
-  $env:PATH += ';C:\Program Files\nodejs'
+  $env:PATH = 'C:\Program Files\nodejs;' + $env:PATH
 }
 if (-not (Test-GrokBotNode)) {
   throw 'Node.js >=22.22.3 is unavailable in this shell. Open a new terminal and rerun install.bat.'
@@ -22,13 +22,20 @@ if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and -not (Get-Comm
   throw 'npm was not found after Node.js installation. Repair the Node.js LTS installation, open a new PowerShell window, and rerun install.bat.'
 }
 
+$dockerDesktopExe = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
+$dockerBin = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin'
+if (-not (Test-Path -LiteralPath $dockerDesktopExe -PathType Leaf)) {
+  Write-Host 'Docker Desktop is not installed; installing it with winget...'
+  & winget install --exact --id Docker.DockerDesktop --accept-source-agreements --accept-package-agreements
+  if ($LASTEXITCODE -ne 0) { throw 'Docker Desktop installation failed. Install Docker Desktop and rerun install.bat.' }
+}
+if (Test-Path -LiteralPath $dockerBin -PathType Container) {
+  $env:PATH = $dockerBin + ';' + $env:PATH
+}
 $dockerCommand = Get-Command docker.exe -ErrorAction SilentlyContinue
 if (-not $dockerCommand) { $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue }
 if (-not $dockerCommand) {
-  Write-Host 'Installing Docker Desktop...'
-  & winget install --exact --id Docker.DockerDesktop --accept-source-agreements --accept-package-agreements
-  if ($LASTEXITCODE -ne 0) { throw 'Docker Desktop installation failed. Install Docker Desktop and rerun install.bat.' }
-  $env:PATH += ';C:\Program Files\Docker\Docker\resources\bin'
+  throw 'Docker Desktop is installed but docker.exe is not available. Open a new PowerShell window, verify Docker Desktop installation, and rerun install.bat.'
 }
 
 $envFile = Join-Path $root '.env'
@@ -55,7 +62,6 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText($envFile, $content, $utf8)
 Import-GrokBotEnv -Root $root
 
-$dockerDesktopExe = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
 if (-not (Test-GrokBotDocker)) {
   if (Test-Path -LiteralPath $dockerDesktopExe) {
     Write-Host 'Starting Docker Desktop...'

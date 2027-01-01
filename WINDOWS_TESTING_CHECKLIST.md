@@ -30,7 +30,7 @@ This runbook is for the first hands-on test of the current GrokBot feature branc
    systeminfo
    ```
 
-   Expected: WSL reports a usable version; Windows Features / system information indicate virtualization support. If WSL is missing, run `wsl --install` in an elevated PowerShell, reboot if requested, then run `wsl --update`. Do not change BIOS settings unless Windows reports virtualization is disabled; ask the device owner/admin before changing firmware settings.
+   Expected: WSL reports a usable version. The installer checks WSL state and, if `wsl --status` fails, requests the supported `wsl --install --no-distribution` setup through a Windows UAC administrator prompt. It stops and asks you to restart Windows if required, then rerun `install.bat`. It does not change BIOS/UEFI settings. If virtualization is disabled in firmware, ask the device owner/admin to enable it; GrokBot cannot do that safely.
 
 6. Node.js 22.22.3 or newer. Check:
 
@@ -80,7 +80,10 @@ Double-click `install.bat` in File Explorer, or run:
 ```
 
 The installer:
-- Checks/installs Node.js LTS and Docker Desktop with winget when missing.
+- Checks Windows 11 build 22000+, at least 15 GB free on the repository drive, HTTPS access to github.com, WSL status/version, firmware virtualization reporting and conflicts on default ports 8890/8891.
+- Requests UAC and runs `wsl --install --no-distribution` if WSL status is unavailable; it stops for any required reboot and must be rerun afterward.
+- Checks/installs Node.js LTS and Docker Desktop with winget when missing, then verifies npm and that Docker Engine reports Linux containers.
+- Does not alter BIOS/UEFI settings, silently reboot, or change your Docker context.
 - Creates `.env` from `.env.example` if needed.
 - Generates two different random bearer tokens for the desktop manager and runtime host.
 - Installs workspace dependencies without running package install scripts.
@@ -173,7 +176,7 @@ Expected: the desktop is associated with the correct agent, and its workspace su
 5. Use the coordinator role to create a small, bounded task that delegates to the registered specialist.
 6. Inspect parent and child task records, statuses, and event history.
 
-Expected: the coordinator owns the parent task; the specialist receives a child task; task status and result are recorded. Do not infer full model-driven multi-agent reliability from a single successful run: the complete end-to-end workflow across independent live agents remains a separate acceptance target.
+Expected: the coordinator owns the parent task; specialists receive child tasks; task status and results are recorded. Real Docker CI has exercised three specialist processes/desktops, dependencies, durable messages, owner-authorized artifacts, final assembly and crash recovery using deterministic model fixtures. Live vendor model-driven delegation remains unverified.
 
 ## 10. Test permissions and approvals
 
@@ -309,3 +312,10 @@ Do not repeatedly retry destructive actions. Stop the affected services, preserv
 ## First test sequence
 
 For the first session, do only: install -> start -> status -> create one agent -> configure one model -> text conversation -> create one desktop -> viewer -> stop/start -> status. Once that is stable, test second agent/delegation, approvals, and backups. Keep a copy of the commit SHA and logs for every issue report.
+
+
+## Latest installer and CI checkpoint — 2027-01-01
+
+- Commit `5ed291ccab795172cde8370ae66fc56bd0c502dc` passed workflow [53206737297](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53206737297), rerun attempt 2, all five jobs.
+- Windows CI passed PowerShell syntax/launcher/preflight static checks and software suites. Linux CI passed the desktop build, Playwright noVNC smoke, two-container isolation/recovery, multi-agent crash recovery and volume archive security. Minimum Node.js 22.22.3 passed on both OSes; dependency audit passed.
+- The preflight script is CI syntax/static-checked, not yet exercised on the target physical laptop. Physical Windows 11/Docker Desktop acceptance remains your next test.
