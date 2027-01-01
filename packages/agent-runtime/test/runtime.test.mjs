@@ -292,7 +292,7 @@ test('cross-process cancellation aborts an active tool executor and fences its r
   const toolAborted = new Promise((resolve) => { notifyToolAborted = resolve; });
   registry.register({
     descriptor: echoDescriptor,
-    execute: async ({ signal }) => new Promise((resolve, reject) => {
+    execute: async (_input, { signal }) => new Promise((resolve, reject) => {
       notifyToolStarted();
       signal.addEventListener('abort', () => {
         notifyToolAborted();
