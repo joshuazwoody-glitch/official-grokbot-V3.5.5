@@ -90,6 +90,28 @@ try {
     { code: 'VOLUME_BACKUP_EXPORT_FAILED' }
   );
 
+  const xfceVolume = volumeName();
+  await createVolume(xfceVolume);
+  await seedVolume(xfceVolume,
+    'mkdir -p /target/.config/xfce4/desktop && ' +
+    'printf monitor-state > /target/.config/xfce4/desktop/icons.screen0-0.rc && ' +
+    'ln -s icons.screen0-0.rc /target/.config/xfce4/desktop/icons.screen.latest.rc');
+  const xfceArchive = path.join(parent, 'xfce-desktop-state.tar.gz');
+  const xfceExport = await exportDockerVolume({
+    image, volume: xfceVolume, destination: xfceArchive
+  });
+  assert.ok(xfceExport.bytes > 0);
+  await execFile('python3', ['-c', String.raw`
+import sys, tarfile
+with tarfile.open(sys.argv[1], 'r:gz') as archive:
+    names = set(archive.getnames())
+    target = '.config/xfce4/desktop/icons.screen0-0.rc'
+    alias = '.config/xfce4/desktop/icons.screen.latest.rc'
+    assert target in names
+    assert alias not in names
+    assert archive.extractfile(target).read() == b'monitor-state'
+`, xfceArchive], { encoding: 'utf8', windowsHide: true, shell: false, timeout: 15_000 });
+
   const chromiumVolume = volumeName();
   await createVolume(chromiumVolume);
   await seedVolume(chromiumVolume,
@@ -163,7 +185,7 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
     await assertEmpty(targetVolume);
   }
 
-  console.log('Docker named-volume archive security passed: arbitrary source-symlink/hard-link/socket rejection, exact Chromium/GnuPG transient runtime-entry omission, traversal/symlink/hard-link archive rejection, and clean-target preservation.');
+  console.log('Docker named-volume archive security passed: arbitrary source-symlink/hard-link/socket rejection, exact Chromium/GnuPG/Xfce transient runtime-entry omission, traversal/symlink/hard-link archive rejection, and clean-target preservation.');
 } finally {
   for (const volume of volumes.reverse()) {
     await docker(['volume', 'rm', '--force', volume]).catch(() => {});

@@ -23,6 +23,12 @@ TRANSIENT_USER_SOCKETS = {
     '.gnupg/S.gpg-agent.ldap',
     '.gnupg/S.dirmngr',
 }
+TRANSIENT_DESKTOP_LINKS = {
+    # Xfce maintains this latest-screen alias in addition to its regular
+    # per-monitor .rc file. It is an indirection only, never content; do not
+    # follow it or restore the symlink into a new desktop.
+    '.config/xfce4/desktop/icons.screen.latest.rc',
+}
 
 
 def fail(message):
@@ -85,7 +91,7 @@ def export_volume():
                     # Chromium creates these three symlink lock records in its user-data
                     # root while running. They are process/socket coordination markers,
                     # not browser profile state. Never follow or restore them.
-                    if relative in TRANSIENT_CHROMIUM_LINKS:
+                    if relative in TRANSIENT_CHROMIUM_LINKS or relative in TRANSIENT_DESKTOP_LINKS:
                         skipped_runtime_entries += 1
                         continue
                     fail("volume contains a symbolic link: " + relative)
