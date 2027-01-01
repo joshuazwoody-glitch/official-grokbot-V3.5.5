@@ -1116,8 +1116,9 @@ export function createSqliteAgentStore(options = {}) {
       await unlink(target).catch(() => {});
       throw new AgentStoreError('ARTIFACT_WRITE_FAILED', String(error?.message ?? error).slice(0, 300));
     }
+    // The file was created with mode 0600. Do not chmod by pathname after
+    // closing the handle: a path swap could redirect chmod through a symlink.
     await handle.close();
-    await chmod(target, 0o600);
   }
   async function readTaskArtifactBlob(digest, byteLength) {
     if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
