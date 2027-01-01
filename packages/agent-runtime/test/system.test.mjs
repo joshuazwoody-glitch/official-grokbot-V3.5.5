@@ -864,3 +864,32 @@ test('system initialization can retry after a legacy JSON import error is repair
   assert.deepEqual(report.restoredAgents, ['agent-retry']);
   assert.equal((await system.getAgentConfig('agent-retry')).name, 'Recovered agent');
 });
+
+
+test('system delivers durable agent messages with idempotency keys and acknowledgement', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-message-delivery-'));
+  const system = createGrokBotSystem({ dataDir });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const message = {
+    messageId: 'system-message-1', senderAgentId: 'agent-sender',
+    recipientAgentId: 'agent-recipient', taskId: 'task-message',
+    payload: { kind: 'task.update', value: 'ready' }
+  };
+  assert.deepEqual(await system.sendAgentMessage(message), { accepted: true, duplicate: false });
+  assert.deepEqual(await system.sendAgentMessage(message), { accepted: true, duplicate: true });
+  const handled = [];
+  const report = await system.deliverAgentMessages('agent-recipient', async (item, context) => {
+    handled.push({ id: item.messageId, idempotencyKey: context.idempotencyKey, payload: item.payload });
+  });
+  assert.deepEqual(report, { delivered: ['system-message-1'], failures: [] });
+  assert.deepEqual(handled, [{
+    id: 'system-message-1', idempotencyKey: 'system-message-1',
+    payload: { kind: 'task.update', value: 'ready' }
+  }]);
+  assert.deepEqual(await system.deliverAgentMessages('agent-recipient', async () => {
+    throw new Error('acknowledged messages must not be replayed');
+  }), { delivered: [], failures: [] });
+});
