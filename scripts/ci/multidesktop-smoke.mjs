@@ -275,7 +275,8 @@ try {
   // network; each desktop can reach only the proxy attached to its own network.
   const specialistProxyName = 'grokbot-' + specialist.id.replaceAll('-', '').slice(0, 16) + '-proxy';
   const specialistProxy = JSON.parse(await dockerJson(['inspect', specialistProxyName]))[0];
-  const specialistProxyIp = specialistProxy.NetworkSettings.Networks[specialist.egressNetwork].IPAddress;
+  const specialistEgressNetwork = 'grokbot-' + specialist.id.replaceAll('-', '').slice(0, 16) + '-egress';
+  const specialistProxyIp = specialistProxy.NetworkSettings.Networks[specialistEgressNetwork].IPAddress;
   assert.ok(specialistProxyIp);
   await assert.rejects(() => dockerJson([
     'container', 'exec', coordinator.container, '/usr/bin/curl',
