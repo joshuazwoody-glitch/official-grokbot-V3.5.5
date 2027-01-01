@@ -86,6 +86,21 @@ const MIGRATIONS = [{
       CREATE INDEX agent_messages_inbox_idx ON agent_messages(recipient_agent_id, delivered_at, created_at);
     `);
   }
+}, {
+  id: '003_agent_message_claims',
+  checksum: migrationChecksum('grokbot-agent-store-v3:agent_message_claims'),
+  up(db) {
+    db.exec(`
+      CREATE TABLE agent_message_claims (
+        message_id TEXT PRIMARY KEY NOT NULL,
+        owner_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL CHECK(attempts > 0),
+        FOREIGN KEY(message_id) REFERENCES agent_messages(message_id) ON DELETE CASCADE
+      ) STRICT;
+      CREATE INDEX agent_message_claims_expiry_idx ON agent_message_claims(expires_at);
+    `);
+  }
 }];
 
 function assertId(value, pattern, label) {
@@ -171,6 +186,7 @@ function makeTaskRecord(task) {
 
 export function createSqliteAgentStore(options = {}) {
   const root = path.resolve(options.dataDir ?? './data/agents');
+  const clock = typeof options.clock === 'function' ? options.clock : Date.now;
   const filename = path.resolve(options.databasePath ?? path.join(root, 'agent-store.sqlite'));
   const maxHistoryMessages = options.maxHistoryMessages ?? 500;
   const maxRecordBytes = options.maxRecordBytes ?? 12 * 1024 * 1024;
@@ -467,7 +483,7 @@ export function createSqliteAgentStore(options = {}) {
     return db.transaction((tx) => {
       const active = tx.prepare(`SELECT 1 AS valid FROM task_leases WHERE agent_id=? AND task_id=?
         AND owner_id=? AND lease_id=? AND fencing_token=? AND expires_at>?`)
-        .get(agentId, lease?.taskId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, Date.now());
+        .get(agentId, lease?.taskId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, clock());
       if (!active) throw new AgentStoreError('STALE_FENCE', 'History append rejected because the task lease is expired or fenced');
       return appendHistoryInTransaction(tx, agentId, items);
     });
@@ -516,7 +532,7 @@ export function createSqliteAgentStore(options = {}) {
     if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) throw new AgentStoreError('INVALID_LEASE', 'Lease duration must be 1 second to 10 minutes');
     const maxPerWorker = input.maxPerWorker ?? 1, maxPerCoordinator = input.maxPerCoordinator ?? 2, maxGlobal = input.maxGlobal ?? 4;
     for (const [name, value] of Object.entries({ maxPerWorker, maxPerCoordinator, maxGlobal })) if (!Number.isInteger(value) || value < 1 || value > 128) throw new AgentStoreError('INVALID_CAPACITY', name + ' must be from 1 to 128');
-    const db = await ready(), now = Date.now(), expiresAt = now + leaseMs;
+    const db = await ready(), now = clock(), expiresAt = now + leaseMs;
     return db.transaction((tx) => {
       const task = tx.prepare('SELECT status FROM tasks WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
       if (task && !['running', 'queued', 'stalled', 'interrupted'].includes(task.status)) throw new AgentStoreError('TASK_NOT_CLAIMABLE', 'Task status does not permit a lease');
@@ -544,7 +560,7 @@ export function createSqliteAgentStore(options = {}) {
     });
   }
   async function renewTaskLease(input) {
-    const db = await ready(), now = Date.now(), leaseMs = input.leaseMs ?? 30_000;
+    const db = await ready(), now = clock(), leaseMs = input.leaseMs ?? 30_000;
     if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) throw new AgentStoreError('INVALID_LEASE', 'Lease duration must be 1 second to 10 minutes');
     return db.transaction((tx) => {
       const result = tx.prepare(`UPDATE task_leases SET expires_at=?, heartbeat_at=?, updated_at=?
@@ -578,7 +594,7 @@ export function createSqliteAgentStore(options = {}) {
     });
   }
   async function recoverExpiredTaskLeases(options = {}) {
-    const db = await ready(), now = options.now ?? Date.now();
+    const db = await ready(), now = options.now ?? clock();
     return db.transaction((tx) => {
       const expired = tx.prepare('SELECT agent_id, task_id, owner_id, fencing_token FROM task_leases WHERE expires_at <= ?').all(now);
       tx.prepare('DELETE FROM task_leases WHERE expires_at <= ?').run(now);
@@ -603,7 +619,7 @@ export function createSqliteAgentStore(options = {}) {
   async function sendAgentMessage(message) {
     if (!message || typeof message !== 'object' || typeof message.messageId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(message.messageId)) throw new AgentStoreError('INVALID_MESSAGE', 'Message requires a valid id');
     assertId(message.senderAgentId, AGENT_ID, 'sender agent ID'); assertId(message.recipientAgentId, AGENT_ID, 'recipient agent ID');
-    const payload = serialize(message.payload ?? null), db = await ready(), now = Date.now();
+    const payload = serialize(message.payload ?? null), db = await ready(), now = clock();
     return db.transaction((tx) => {
       const previous = tx.prepare('SELECT sender_agent_id, recipient_agent_id, payload_json FROM agent_messages WHERE message_id=?').get(message.messageId);
       if (previous) {
@@ -623,10 +639,63 @@ export function createSqliteAgentStore(options = {}) {
     return db.prepare('SELECT message_id AS messageId, sender_agent_id AS senderAgentId, recipient_agent_id AS recipientAgentId, task_id AS taskId, payload_json AS payloadJson, created_at AS createdAt FROM agent_messages WHERE recipient_agent_id=? AND delivered_at IS NULL ORDER BY created_at, message_id LIMIT ?')
       .all(agentId, limit).map((row) => ({ ...row, payload: parseJson(row.payloadJson, 'Agent message'), payloadJson: undefined }));
   }
-  async function acknowledgeAgentMessage(agentId, messageId) {
+  async function claimAgentMessages(agentId, ownerId, options = {}) {
+    assertId(agentId, AGENT_ID, 'recipient agent ID');
+    if (typeof ownerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(ownerId)) throw new AgentStoreError('INVALID_OWNER', 'Message claim owner ID is invalid');
+    const limit = options.limit ?? 20, leaseMs = options.leaseMs ?? 30_000;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new AgentStoreError('INVALID_LIMIT', 'Message claim limit must be from 1 to 100');
+    if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) throw new AgentStoreError('INVALID_LEASE', 'Message claim duration must be 1 second to 10 minutes');
+    const db = await ready(), now = clock(), expiresAt = now + leaseMs;
+    return db.transaction((tx) => {
+      const candidates = tx.prepare(`SELECT m.message_id, m.sender_agent_id, m.recipient_agent_id, m.task_id,
+        m.payload_json, m.created_at FROM agent_messages m
+        LEFT JOIN agent_message_claims c ON c.message_id=m.message_id
+        WHERE m.recipient_agent_id=? AND m.delivered_at IS NULL
+          AND (c.message_id IS NULL OR c.expires_at<=?)
+        ORDER BY m.created_at, m.message_id LIMIT ?`).all(agentId, now, limit);
+      const claim = tx.prepare(`INSERT INTO agent_message_claims(message_id, owner_id, expires_at, attempts)
+        VALUES(?, ?, ?, 1)
+        ON CONFLICT(message_id) DO UPDATE SET owner_id=excluded.owner_id,
+          expires_at=excluded.expires_at, attempts=agent_message_claims.attempts+1`);
+      for (const message of candidates) claim.run(message.message_id, ownerId, expiresAt);
+      return candidates.map((row) => ({
+        messageId: row.message_id, senderAgentId: row.sender_agent_id,
+        recipientAgentId: row.recipient_agent_id, taskId: row.task_id,
+        payload: parseJson(row.payload_json, 'Agent message'), createdAt: row.created_at,
+        ownerId, expiresAt
+      }));
+    });
+  }
+  async function renewAgentMessageClaim(agentId, messageId, ownerId, leaseMs = 30_000) {
+    assertId(agentId, AGENT_ID, 'recipient agent ID');
+    if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) throw new AgentStoreError('INVALID_LEASE', 'Message claim duration must be 1 second to 10 minutes');
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => tx.prepare(`UPDATE agent_message_claims SET expires_at=?
+      WHERE message_id=? AND owner_id=? AND expires_at>?
+      AND EXISTS (SELECT 1 FROM agent_messages WHERE message_id=? AND recipient_agent_id=? AND delivered_at IS NULL)`)
+      .run(now + leaseMs, messageId, ownerId, now, messageId, agentId).changes === 1);
+  }
+  async function releaseAgentMessageClaim(agentId, messageId, ownerId) {
     assertId(agentId, AGENT_ID, 'recipient agent ID');
     const db = await ready();
-    return db.transaction((tx) => tx.prepare('UPDATE agent_messages SET delivered_at=? WHERE recipient_agent_id=? AND message_id=? AND delivered_at IS NULL').run(Date.now(), agentId, messageId).changes === 1);
+    return db.transaction((tx) => tx.prepare(`DELETE FROM agent_message_claims
+      WHERE message_id=? AND owner_id=? AND EXISTS (
+        SELECT 1 FROM agent_messages WHERE message_id=? AND recipient_agent_id=? AND delivered_at IS NULL
+      )`).run(messageId, ownerId, messageId, agentId).changes === 1);
+  }
+  async function acknowledgeAgentMessage(agentId, messageId, ownerId) {
+    assertId(agentId, AGENT_ID, 'recipient agent ID');
+    if (typeof ownerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(ownerId)) throw new AgentStoreError('INVALID_OWNER', 'Message acknowledgement owner ID is required');
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => {
+      const claim = tx.prepare('SELECT 1 AS valid FROM agent_message_claims WHERE message_id=? AND owner_id=? AND expires_at>?')
+        .get(messageId, ownerId, now);
+      if (!claim) return false;
+      const updated = tx.prepare('UPDATE agent_messages SET delivered_at=? WHERE recipient_agent_id=? AND message_id=? AND delivered_at IS NULL')
+        .run(now, agentId, messageId).changes === 1;
+      if (updated) tx.prepare('DELETE FROM agent_message_claims WHERE message_id=? AND owner_id=?').run(messageId, ownerId);
+      return updated;
+    });
   }
   async function listRunnableTasks(options = {}) {
     const limit = options.limit ?? 100;
@@ -652,6 +721,6 @@ export function createSqliteAgentStore(options = {}) {
     saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig,
     loadHistory, appendHistory, appendHistoryWithFence, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks,
     requestTaskCancellation, claimTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases,
-    sendAgentMessage, receiveAgentMessages, acknowledgeAgentMessage, listRunnableTasks
+    sendAgentMessage, receiveAgentMessages, claimAgentMessages, renewAgentMessageClaim, releaseAgentMessageClaim, acknowledgeAgentMessage, listRunnableTasks
   };
 }
