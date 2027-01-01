@@ -298,3 +298,79 @@ test('does not silently skip a legacy record when its previously imported SQLite
   assert.equal((await fs.readFile(path.join(dir, 'agents', 'agent-a.config.json'), 'utf8')).includes('Original source'), true);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM agent_configs WHERE agent_id = ?').get('agent-a').count, 0);
 });
+
+
+test('durable task leases fence stale owners and recover expired workers', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-lease-fence-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'worker-a', taskId: 'task-lease', input: 'run', status: 'running' });
+  const first = await store.claimTaskLease({ agentId: 'worker-a', taskId: 'task-lease', ownerId: 'process-a', leaseMs: 1000 });
+  assert.equal(first.acquired, true);
+  assert.equal(first.fencingToken, 1);
+  assert.equal((await store.claimTaskLease({ agentId: 'worker-a', taskId: 'task-lease', ownerId: 'process-b' })).acquired, false);
+  assert.equal(await store.updateTaskWithFence('worker-a', 'task-lease', first, { heartbeatAt: new Date().toISOString() }).then(() => true), true);
+  await new Promise((resolve) => setTimeout(resolve, 1050));
+  const recovered = await store.recoverExpiredTaskLeases();
+  assert.deepEqual(recovered, [{ agentId: 'worker-a', taskId: 'task-lease', status: 'interrupted' }]);
+  const second = await store.claimTaskLease({ agentId: 'worker-a', taskId: 'task-lease', ownerId: 'process-b', leaseMs: 5000 });
+  assert.equal(second.acquired, true);
+  assert.equal(second.fencingToken, 2);
+  await assert.rejects(() => store.updateTaskWithFence('worker-a', 'task-lease', first, { status: 'completed' }), { code: 'STALE_FENCE' });
+  assert.equal(await store.renewTaskLease({ ...second, leaseMs: 5000 }), true);
+  assert.equal(await store.releaseTaskLease(second), true);
+});
+
+test('durable messages are idempotent and reject message ID content conflicts', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-agent-messages-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const message = { messageId: 'msg-1', senderAgentId: 'agent-a', recipientAgentId: 'agent-b', taskId: 'task-1', payload: { text: 'hello' } };
+  assert.deepEqual(await store.sendAgentMessage(message), { accepted: true, duplicate: false });
+  assert.deepEqual(await store.sendAgentMessage(message), { accepted: true, duplicate: true });
+  await assert.rejects(() => store.sendAgentMessage({ ...message, payload: { text: 'different' } }), { code: 'MESSAGE_ID_CONFLICT' });
+  const inbox = await store.receiveAgentMessages('agent-b');
+  assert.equal(inbox.length, 1);
+  assert.deepEqual(inbox[0].payload, { text: 'hello' });
+  assert.equal(await store.acknowledgeAgentMessage('agent-b', 'msg-1'), true);
+  assert.deepEqual(await store.receiveAgentMessages('agent-b'), []);
+});
+
+test('DAG runnable query waits for dependencies and excludes failed prerequisites', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-dag-ready-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'agent-a', taskId: 'root', input: 'root', status: 'completed' });
+  await store.createTask({ agentId: 'agent-b', taskId: 'child', input: 'child', status: 'queued', dependencies: [{ agentId: 'agent-a', taskId: 'root' }] });
+  await store.createTask({ agentId: 'agent-c', taskId: 'blocked', input: 'blocked', status: 'queued', dependencies: [{ agentId: 'agent-a', taskId: 'missing' }] });
+  assert.deepEqual((await store.listRunnableTasks()).map((task) => task.taskId), ['child']);
+  await store.updateTask('agent-a', 'root', { status: 'failed' });
+  assert.deepEqual(await store.listRunnableTasks(), []);
+});
+
+test('separate processes cannot exceed a shared worker lease capacity', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-lease-processes-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'worker-a', taskId: 'task-a', input: 'A', status: 'running' });
+  await store.createTask({ agentId: 'worker-b', taskId: 'task-b', input: 'B', status: 'running' });
+  const moduleUrl = new URL('../src/sqlite-agent-store.mjs', import.meta.url).href;
+  const script = `
+    import { createSqliteAgentStore } from ${JSON.stringify(moduleUrl)};
+    const [dir, agentId, taskId, owner] = process.argv.slice(1);
+    const store = createSqliteAgentStore({ dataDir: dir, busyTimeoutMs: 10000 });
+    try { const lease = await store.claimTaskLease({ agentId, taskId, ownerId: owner, maxGlobal: 1, leaseMs: 10000 }); process.stdout.write(JSON.stringify(lease)); }
+    finally { await store.close(); }
+  `;
+  const claim = (agentId, taskId, owner) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, agentId, taskId, owner], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    child.stdout.on('data', (chunk) => out += chunk);
+    child.stderr.on('data', (chunk) => err += chunk);
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolve(JSON.parse(out)) : reject(new Error(err)));
+  });
+  const results = await Promise.all([claim('worker-a', 'task-a', 'proc-a'), claim('worker-b', 'task-b', 'proc-b')]);
+  assert.equal(results.filter((result) => result.acquired).length, 1);
+  assert.equal(results.filter((result) => !result.acquired && result.reason === 'global-capacity').length, 1);
+});
