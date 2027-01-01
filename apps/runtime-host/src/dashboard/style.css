@@ -110,3 +110,5 @@ body.light-theme .workspace-tools-drawer{background:#fff;border-color:#e0e2eb}
 body.light-theme .workspace-tools-drawer>summary{color:#4a4663}
 .chat-history-item:focus-visible,.new-chat-button:focus-visible,.workspace-tools-drawer>summary:focus-visible{outline:2px solid #a99bff;outline-offset:2px}
 @media(max-width:650px){.workspace-tools-drawer>summary{padding:12px}.workspace-tools-content{padding:0 8px 8px}}
+
+body.light-theme{color-scheme:light}
