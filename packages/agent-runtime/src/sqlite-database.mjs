@@ -22,6 +22,19 @@ function assertMigration(migration) {
   }
   return migration;
 }
+function execWithBusyRetry(handle, sql, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try { return handle.exec(sql); }
+    catch (error) {
+      const busy = /database is locked|database is busy|SQLITE_BUSY|SQLITE_LOCKED/i.test(String(error?.message ?? error));
+      const remaining = deadline - Date.now();
+      if (!busy || remaining <= 0) throw error;
+      const waitMs = Math.min(25, remaining);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+    }
+  }
+}
 function isPromise(value) {
   return value !== null && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function';
 }
@@ -43,7 +56,7 @@ export async function createSqliteDatabase(options = {}) {
     handle.exec('PRAGMA trusted_schema = OFF');
     handle.exec('PRAGMA busy_timeout = ' + busyTimeoutMs);
     if (location !== ':memory:') {
-      handle.exec('PRAGMA journal_mode = WAL');
+      execWithBusyRetry(handle, 'PRAGMA journal_mode = WAL', busyTimeoutMs);
       handle.exec('PRAGMA synchronous = FULL');
       await chmod(location, 0o600);
     }
