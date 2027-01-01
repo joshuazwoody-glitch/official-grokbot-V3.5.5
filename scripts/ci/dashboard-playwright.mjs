@@ -96,12 +96,12 @@ try {
 
   await page.locator('#chat-input').fill('Say hello from the browser test');
   await page.locator('#chat-form button[type="submit"]').click();
-  await page.getByText('Browser acceptance response: Say hello from the browser test').waitFor();
+  await page.locator('#chat-transcript').getByText('Browser acceptance response: Say hello from the browser test').waitFor();
   assert.equal(await page.locator('#chat-history-list button').count(), 1);
 
   await page.locator('#chat-history-list button').first().click();
   await page.getByText('SAVED TASK · completed').waitFor();
-  await page.getByText('Browser acceptance response: Say hello from the browser test').waitFor();
+  await page.locator('#chat-transcript').getByText('Browser acceptance response: Say hello from the browser test').waitFor();
 
   await page.locator('[data-view="agents"]').click();
   assert.equal(await page.locator('#view-agents').isVisible(), true);
