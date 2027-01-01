@@ -511,11 +511,17 @@ test('worker process exit leaves a recoverable lease that a restarted process ca
   assert.deepEqual(await store.recoverExpiredTaskLeases(), [
     { agentId: 'crash-worker', taskId: 'crash-task', status: 'interrupted' }
   ]);
+  await store.scheduleRecoverableTasks({ now, baseDelayMs: 100, maxDelayMs: 1000 });
+  now += 100;
+  const [retry] = await store.claimDueTaskRetries({ ownerId: 'restarted-process', now });
+  assert.equal(retry.taskId, 'crash-task');
   const restartedLease = await store.claimTaskLease({
-    agentId: 'crash-worker', taskId: 'crash-task', ownerId: 'restarted-process', leaseMs: 5000
+    agentId: 'crash-worker', taskId: 'crash-task', ownerId: 'restarted-process',
+    recoveryOwnerId: 'restarted-process', leaseMs: 5000
   });
   assert.equal(restartedLease.acquired, true);
   assert.equal(restartedLease.fencingToken, crashedLease.fencingToken + 1);
+  assert.equal((await store.getTask('crash-worker', 'crash-task')).status, 'interrupted');
 });
 
 test('unacknowledged message claims survive store restart and are reassigned after expiry', async (t) => {
@@ -537,4 +543,41 @@ test('unacknowledged message claims survive store restart and are reassigned aft
   assert.equal(reassigned[0].messageId, 'restart-message');
   assert.equal(await store.acknowledgeAgentMessage('receiver', 'restart-message', 'new-process'), true);
   assert.deepEqual(await store.receiveAgentMessages('receiver'), []);
+});
+
+
+test('independent recovery processes cannot claim the same due retry', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-retry-claim-processes-'));
+  let now = 500_000;
+  const store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({
+    agentId: 'worker-a', taskId: 'single-retry', input: 'safe task',
+    status: 'failed', attempt: 1, maxAttempts: 2
+  });
+  await store.scheduleRecoverableTasks({ now, baseDelayMs: 100 });
+  now += 100;
+  const moduleUrl = new URL('../src/sqlite-agent-store.mjs', import.meta.url).href;
+  const script = `
+    import { createSqliteAgentStore } from ${JSON.stringify(moduleUrl)};
+    const [dataDir, ownerId, clockValue] = process.argv.slice(1);
+    const childStore = createSqliteAgentStore({
+      dataDir, clock: () => Number(clockValue), busyTimeoutMs: 10000
+    });
+    try {
+      const claimed = await childStore.claimDueTaskRetries({ ownerId, now: Number(clockValue), limit: 1 });
+      process.stdout.write(JSON.stringify(claimed.map((task) => task.taskId)));
+    } finally { await childStore.close(); }
+  `;
+  const run = (ownerId) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, ownerId, String(now)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (chunk) => stdout += chunk);
+    child.stderr.on('data', (chunk) => stderr += chunk);
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr + stdout)));
+  });
+  const results = await Promise.all([run('recovery-a'), run('recovery-b')]);
+  assert.equal(results.flat().filter((id) => id === 'single-retry').length, 1);
+  assert.equal((await store.getTask('worker-a', 'single-retry')).status, 'retry_claimed');
 });
