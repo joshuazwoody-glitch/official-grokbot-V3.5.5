@@ -45,6 +45,8 @@ jobs:
         run: bash scripts/ci/desktop-smoke.sh
       - name: Run real two-container isolation and recovery smoke test
         run: node scripts/ci/multidesktop-smoke.mjs
+      - name: Run Docker named-volume backup and archive security acceptance
+        run: node scripts/ci/volume-archive-security-smoke.mjs
 
   windows-runtime-tests:
     runs-on: windows-latest

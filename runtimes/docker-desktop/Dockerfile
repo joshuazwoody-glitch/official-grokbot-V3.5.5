@@ -27,7 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY start-desktop.sh /usr/local/bin/start-desktop
 COPY grokbot-fs.py /usr/local/bin/grokbot-fs
 COPY grokbot-terminal.py /usr/local/bin/grokbot-terminal
-RUN chmod 0755 /usr/local/bin/start-desktop /usr/local/bin/grokbot-fs /usr/local/bin/grokbot-terminal
+COPY grokbot-volume.py /usr/local/bin/grokbot-volume
+RUN chmod 0755 /usr/local/bin/start-desktop /usr/local/bin/grokbot-fs /usr/local/bin/grokbot-terminal /usr/local/bin/grokbot-volume
 
 USER 10001:10001
 EXPOSE 6080 9223

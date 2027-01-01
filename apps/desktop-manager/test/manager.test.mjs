@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { createDesktopManager, buildRunArgs, MAX_BODY_BYTES } from '../src/index.mjs';
 
 const TOKEN = 'test-token-with-at-least-32-characters-long';
@@ -56,7 +57,7 @@ async function withServer(t, options = {}) {
       ...(init.headers ?? {})
     }
   });
-  return { base, calls, binaryCalls, jsonCalls, terminalCalls, request };
+  return { base, calls, binaryCalls, jsonCalls, terminalCalls, request, manager, dataDir };
 }
 
 test('health is public but management routes require bearer authentication', async (t) => {
@@ -597,4 +598,120 @@ test('ignores tampered persisted Docker resource names before lifecycle operatio
   assert.equal(response.status, 404);
   assert.deepEqual(dockerCalls, []);
   assert.deepEqual(manager.getDesktops(), []);
+});
+
+
+test('named-volume backup snapshots all stopped agents and restores into fresh per-agent volumes', async (t) => {
+  const restored = [];
+  const volumeInspect = async (record) => ({
+    Name: record.volume,
+    Driver: 'local',
+    Scope: 'local',
+    Options: {},
+    Labels: {
+      'com.grokbot.managed': 'true',
+      'com.grokbot.agent-id': record.agentId,
+      'com.grokbot.desktop-id': record.id
+    }
+  });
+  const volumeExport = async ({ volume, destination }) => {
+    const bytes = Buffer.from('snapshot:' + volume);
+    await fs.writeFile(destination, bytes, { mode: 0o600 });
+    return { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  };
+  const volumeRestore = async ({ volume, archivePath }) => {
+    const bytes = await fs.readFile(archivePath);
+    restored.push({ volume, text: bytes.toString('utf8') });
+  };
+  const first = await withServer(t, { volumeInspect, volumeExport });
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  for (const agentId of ['backup-agent-a', 'backup-agent-b']) {
+    const created = await first.request('/desktops', {
+      method: 'POST', headers: auth, body: JSON.stringify({ agentId })
+    });
+    assert.equal(created.status, 201);
+  }
+
+  assert.equal((await first.request('/backups', { headers: auth })).status, 200);
+  const made = await first.request('/backups', {
+    method: 'POST', headers: auth, body: JSON.stringify({ scope: 'all' })
+  });
+  assert.equal(made.status, 201);
+  const backup = await made.json();
+  assert.equal(backup.ok, true);
+  assert.equal(backup.volumeCount, 2);
+  assert.deepEqual(backup.agents.sort(), ['backup-agent-a', 'backup-agent-b']);
+  assert.equal(first.calls.filter((args) => args[0] === 'container' && args[1] === 'stop').length, 2);
+  assert.equal(first.calls.filter((args) => args[0] === 'container' && args[1] === 'start').length, 2);
+
+  const listed = await first.request('/backups', { headers: auth });
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).backups[0].backupId, backup.backupId);
+
+  const singleAgentBackup = await first.request('/backups', {
+    method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'backup-agent-a' })
+  });
+  assert.equal(singleAgentBackup.status, 201);
+  const singleAgentResult = await singleAgentBackup.json();
+  assert.equal(singleAgentResult.volumeCount, 1);
+  assert.deepEqual(singleAgentResult.agents, ['backup-agent-a']);
+
+  const second = await withServer(t, {
+    volumeBackupDir: first.manager.volumeBackupDir,
+    volumeRestore
+  });
+  const restoredResponse = await second.request(`/backups/${backup.backupId}/restore`, {
+    method: 'POST', headers: auth, body: JSON.stringify({})
+  });
+  assert.equal(restoredResponse.status, 200);
+  const result = await restoredResponse.json();
+  assert.deepEqual(result.restoredAgents.sort(), ['backup-agent-a', 'backup-agent-b']);
+  assert.equal(restored.length, 2);
+  assert.ok(restored.every((entry) => entry.text.startsWith('snapshot:grokbot-') && entry.volume.endsWith('-home')));
+  const desktops = await (await second.request('/desktops', { headers: auth })).json();
+  assert.equal(desktops.desktops.length, 2);
+  assert.notEqual(desktops.desktops[0].volume, desktops.desktops[1].volume);
+});
+
+test('failed multi-agent named-volume restore rolls back newly-created desktops without changing existing managers', async (t) => {
+  const volumeInspect = async (record) => ({
+    Name: record.volume, Driver: 'local', Scope: 'local', Options: {},
+    Labels: {
+      'com.grokbot.managed': 'true',
+      'com.grokbot.agent-id': record.agentId,
+      'com.grokbot.desktop-id': record.id
+    }
+  });
+  const volumeExport = async ({ volume, destination }) => {
+    const bytes = Buffer.from('snapshot:' + volume);
+    await fs.writeFile(destination, bytes);
+    return { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  };
+  const first = await withServer(t, { volumeInspect, volumeExport });
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  for (const agentId of ['rollback-agent-a', 'rollback-agent-b']) {
+    assert.equal((await first.request('/desktops', {
+      method: 'POST', headers: auth, body: JSON.stringify({ agentId })
+    })).status, 201);
+  }
+  const backupResponse = await first.request('/backups', {
+    method: 'POST', headers: auth, body: JSON.stringify({ scope: 'all' })
+  });
+  assert.equal(backupResponse.status, 201);
+  const backup = await backupResponse.json();
+  let restoreCount = 0;
+  const second = await withServer(t, {
+    volumeBackupDir: first.manager.volumeBackupDir,
+    volumeRestore: async () => {
+      restoreCount++;
+      if (restoreCount === 2) throw new Error('simulated restore interruption');
+    }
+  });
+  const failed = await second.request(`/backups/${backup.backupId}/restore`, {
+    method: 'POST', headers: auth, body: JSON.stringify({})
+  });
+  assert.equal(failed.status, 502);
+  assert.equal((await (await second.request('/desktops', { headers: auth })).json()).desktops.length, 0);
+  assert.ok(second.calls.some((args) => args[0] === 'volume' && args[1] === 'rm'),
+    'rollback removes newly-created restore volumes');
 });

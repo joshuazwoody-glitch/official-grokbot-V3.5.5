@@ -4,6 +4,10 @@ import { promisify } from 'node:util';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  createVolumeBackupSet, listVolumeBackupSets,
+  verifyVolumeBackupSet, exportDockerVolume, restoreDockerVolume
+} from './volume-backup.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const execFile = promisify(execFileCallback);
@@ -268,6 +272,18 @@ export async function createDesktopManager(options = {}) {
   const image = options.image ?? process.env.GROKBOT_DESKTOP_IMAGE ?? DEFAULT_IMAGE;
   const dataDir = path.resolve(options.dataDir ?? process.env.GROKBOT_DESKTOP_DATA ?? '../../data');
   const storePath = path.join(dataDir, 'desktops.json');
+  const volumeBackupDir = path.resolve(options.volumeBackupDir ?? path.join(dataDir, 'volume-backups'));
+  const dockerExecutable = options.dockerExecutable ?? 'docker';
+  const volumeExport = options.volumeExport ?? ((args) => exportDockerVolume({ ...args, dockerExecutable }));
+  const volumeRestore = options.volumeRestore ?? ((args) => restoreDockerVolume({ ...args, dockerExecutable }));
+  const volumeInspect = options.volumeInspect ?? (async (record) => {
+    const result = await docker(['volume', 'inspect', record.volume], 30_000);
+    let parsed;
+    try { parsed = JSON.parse(result.stdout); }
+    catch { throw new Error('Docker returned invalid volume metadata'); }
+    if (!Array.isArray(parsed) || parsed.length !== 1) throw new Error('Docker volume metadata is missing');
+    return parsed[0];
+  });
   const portStart = Number(options.viewerPortStart ?? process.env.GROKBOT_VIEWER_PORT_START ?? 16000);
   const portEnd = Number(options.viewerPortEnd ?? process.env.GROKBOT_VIEWER_PORT_END ?? 16100);
   const allowedOrigins = new Set(options.allowedOrigins ?? (process.env.GROKBOT_ALLOWED_ORIGINS ?? '')
@@ -330,7 +346,7 @@ export async function createDesktopManager(options = {}) {
     throw new HttpError(503, 'No viewer ports are available; stop or delete an unused desktop');
   }
 
-  async function createDesktop(agentId) {
+  async function createDesktop(agentId, restoreArchivePath = null) {
     if (!AGENT_ID.test(agentId)) throw new HttpError(400, 'agentId must be 1-64 safe identifier characters');
     if (records.some((r) => r.agentId === agentId)) throw new HttpError(409, 'This agent already has a registered desktop');
 
@@ -353,8 +369,21 @@ export async function createDesktopManager(options = {}) {
     try {
       await docker(['network', 'create', '--driver', 'bridge', '--label', 'com.grokbot.managed=true', record.network], 60_000);
       networkCreated = true;
-      await docker(['volume', 'create', '--label', 'com.grokbot.managed=true', record.volume], 60_000);
+      await docker([
+        'volume', 'create',
+        '--label', 'com.grokbot.managed=true',
+        '--label', `com.grokbot.agent-id=${record.agentId}`,
+        '--label', `com.grokbot.desktop-id=${record.id}`,
+        record.volume
+      ], 60_000);
       volumeCreated = true;
+      if (restoreArchivePath) {
+        await volumeRestore({
+          image: record.image,
+          volume: record.volume,
+          archivePath: restoreArchivePath
+        });
+      }
       await docker(buildRunArgs(record), 180_000);
       record.status = 'running';
       records.push(record);
@@ -440,6 +469,132 @@ export async function createDesktopManager(options = {}) {
     return { ok: true, deletedId: id };
   }
 
+  async function containerIsRunning(record) {
+    if (record.status === 'running') return true;
+    if (record.status === 'stopped') return false;
+    try {
+      const inspected = await docker([
+        'container', 'inspect', '--format', '{{.State.Running}}', record.container
+      ], 30_000);
+      return inspected.stdout.trim() === 'true';
+    } catch (error) {
+      if (notFoundError(error)) return false;
+      throw error;
+    }
+  }
+
+  async function backupVolumes(onlyAgentId) {
+    const selectedRecords = onlyAgentId
+      ? records.filter((record) => record.agentId === onlyAgentId)
+      : [...records];
+    if (!selectedRecords.length) throw new HttpError(onlyAgentId ? 404 : 409, onlyAgentId ? 'Agent desktop not found' : 'There are no registered agent desktops to back up');
+    const prior = [];
+    let backup = null;
+    let operationError = null;
+    const restartErrors = [];
+    try {
+      // Stop every selected desktop before snapshotting any volume. This
+      // creates one quiescent point across the whole set instead of a series
+      // of independently moving snapshots.
+      for (const record of selectedRecords) {
+        let wasRunning = await containerIsRunning(record);
+        prior.push({ record, wasRunning });
+        if (wasRunning) {
+          try {
+            await docker(['container', 'stop', '--time', '15', record.container], 45_000);
+          } catch (error) {
+            if (/not running|is not running/i.test(String(error?.message ?? error))) {
+              prior[prior.length - 1].wasRunning = false;
+              wasRunning = false;
+            } else throw error;
+          }
+        }
+        record.status = 'stopped';
+      }
+      await persist();
+      backup = await createVolumeBackupSet({
+        backupRoot: volumeBackupDir,
+        records: selectedRecords.map((record) => ({ ...record })),
+        image,
+        inspectVolume: volumeInspect,
+        exportVolume: volumeExport,
+        maxArchiveBytes: options.maxVolumeBackupBytes
+      });
+    } catch (error) {
+      operationError = error;
+    } finally {
+      for (const item of [...prior].reverse()) {
+        if (!item.wasRunning) continue;
+        try {
+          await docker(['container', 'start', item.record.container], 60_000);
+          item.record.status = 'running';
+        } catch (error) {
+          item.record.status = 'stopped';
+          restartErrors.push(item.record.agentId + ': ' + String(error?.message ?? error).slice(0, 300));
+        }
+      }
+      await persist().catch((error) => restartErrors.push('state persistence: ' + String(error?.message ?? error).slice(0, 300)));
+    }
+    if (operationError) {
+      const suffix = restartErrors.length ? '; restart issues: ' + restartErrors.join('; ') : '';
+      throw new HttpError(502, 'Volume backup failed: ' + String(operationError?.message ?? operationError).slice(0, 700) + suffix);
+    }
+    if (restartErrors.length) {
+      throw new HttpError(502, 'Volume backup was published but one or more desktops could not be restarted: ' + restartErrors.join('; ').slice(0, 700));
+    }
+    return {
+      ok: true,
+      backupId: backup.backupId,
+      createdAt: backup.createdAt,
+      volumeCount: backup.volumes.length,
+      agents: backup.volumes.map((item) => item.agentId)
+    };
+  }
+
+  async function restoreBackupVolumes(backupId, onlyAgentId) {
+    let verified;
+    try {
+      verified = await verifyVolumeBackupSet(volumeBackupDir, backupId);
+    } catch (error) {
+      throw new HttpError(400, 'Volume backup verification failed: ' + String(error?.message ?? error).slice(0, 700));
+    }
+    if (verified.image !== image) {
+      throw new HttpError(409, 'Volume backup was created with a different desktop image');
+    }
+    const selected = onlyAgentId
+      ? verified.volumes.filter((item) => item.agentId === onlyAgentId)
+      : verified.volumes;
+    if (!selected.length) throw new HttpError(404, 'Backup does not contain the requested agent');
+    const conflicts = selected.filter((item) => records.some((record) => record.agentId === item.agentId));
+    if (conflicts.length) {
+      throw new HttpError(409, 'Restore will not overwrite existing agent desktops: ' + conflicts.map((item) => item.agentId).join(', '));
+    }
+    const created = [];
+    try {
+      for (const item of selected) {
+        const archivePath = path.join(verified.root, ...item.archive.path.split('/'));
+        const desktop = await createDesktop(item.agentId, archivePath);
+        created.push(desktop);
+      }
+      return {
+        ok: true,
+        backupId,
+        restored: created,
+        restoredAgents: created.map((desktop) => desktop.agentId)
+      };
+    } catch (error) {
+      const cleanupErrors = [];
+      for (const desktop of [...created].reverse()) {
+        try { await deleteDesktop(desktop.id); }
+        catch (cleanupError) { cleanupErrors.push(String(cleanupError?.message ?? cleanupError).slice(0, 300)); }
+      }
+      throw new HttpError(502, 'Volume restore failed; newly created desktops were rolled back' +
+        (cleanupErrors.length ? ' (rollback issues: ' + cleanupErrors.join('; ') + ')' : '') +
+        ': ' + String(error?.message ?? error).slice(0, 700));
+    }
+  }
+
+
   async function handle(request, response) {
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -462,6 +617,33 @@ export async function createDesktopManager(options = {}) {
         }
       }
       if (!isAuthorized(request, token)) throw new HttpError(401, 'Bearer token required');
+
+      if (request.method === 'GET' && url.pathname === '/backups') {
+        return sendJson(response, 200, { backups: await listVolumeBackupSets(volumeBackupDir) });
+      }
+      if (request.method === 'POST' && url.pathname === '/backups') {
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1) {
+          throw new HttpError(400, 'Expected JSON body containing scope: "all" or a single agentId');
+        }
+        if (Object.keys(body).length === 1 && body.scope === 'all') {
+          return sendJson(response, 201, await exclusive(() => backupVolumes(undefined)));
+        }
+        if (Object.keys(body).length === 1 && typeof body.agentId === 'string' && AGENT_ID.test(body.agentId)) {
+          return sendJson(response, 201, await exclusive(() => backupVolumes(body.agentId)));
+        }
+        throw new HttpError(400, 'Expected either scope: "all" or one valid agentId');
+      }
+      const restoreMatch = url.pathname.match(/^\/backups\/([0-9a-f-]{36})\/restore$/i);
+      if (restoreMatch && request.method === 'POST') {
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            Object.keys(body).some((key) => key !== 'agentId') ||
+            (body.agentId !== undefined && (typeof body.agentId !== 'string' || !AGENT_ID.test(body.agentId)))) {
+          throw new HttpError(400, 'Restore body may contain only an optional valid agentId');
+        }
+        return sendJson(response, 200, await exclusive(() => restoreBackupVolumes(restoreMatch[1], body.agentId)));
+      }
 
       if (request.method === 'GET' && url.pathname === '/desktops') {
         return sendJson(response, 200, { desktops: records.map(safeRecord) });

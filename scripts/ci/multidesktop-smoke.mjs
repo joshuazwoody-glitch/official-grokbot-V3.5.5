@@ -19,6 +19,11 @@ const manager = await createDesktopManager({
 });
 const server = http.createServer((request, response) => { void manager.handle(request, response); });
 const created = [];
+const secondaryCreated = [];
+let secondaryManager = null;
+let secondaryServer = null;
+let secondaryDataDir = null;
+let secondaryServerListening = false;
 let base;
 
 async function dockerJson(args) {
@@ -32,8 +37,8 @@ async function dockerJson(args) {
   return result.stdout;
 }
 
-async function api(route, { method = 'GET', body, agentId } = {}) {
-  const response = await fetch(base + route, {
+async function apiAt(baseUrl, route, { method = 'GET', body, agentId } = {}) {
+  const response = await fetch(baseUrl + route, {
     method,
     headers: {
       authorization: 'Bearer ' + token,
@@ -50,12 +55,18 @@ async function api(route, { method = 'GET', body, agentId } = {}) {
   return { response, value };
 }
 
-async function fileOperation(desktop, agentId, operation, filePath, content) {
-  return api('/desktops/' + desktop.id + '/files', {
+async function api(route, options = {}) { return apiAt(base, route, options); }
+
+async function fileOperationAt(baseUrl, desktop, agentId, operation, filePath, content) {
+  return apiAt(baseUrl, '/desktops/' + desktop.id + '/files', {
     method: 'POST',
     agentId,
     body: { operation, path: filePath, ...(content !== undefined ? { content } : {}) }
   });
+}
+
+async function fileOperation(desktop, agentId, operation, filePath, content) {
+  return fileOperationAt(base, desktop, agentId, operation, filePath, content);
 }
 
 async function inspectDesktop(desktop) {
@@ -82,12 +93,16 @@ async function inspectDesktop(desktop) {
     'desktop must be attached only to its own dedicated network');
 }
 
-async function readText(desktop, agentId, filePath) {
-  const { response, value } = await fileOperation(desktop, agentId, 'read', filePath);
+async function readTextAt(baseUrl, desktop, agentId, filePath) {
+  const { response, value } = await fileOperationAt(baseUrl, desktop, agentId, 'read', filePath);
   assert.equal(response.status, 200, JSON.stringify(value));
   assert.equal(value.ok, true);
   assert.equal(value.encoding, 'base64');
   return Buffer.from(value.content, 'base64').toString('utf8');
+}
+
+async function readText(desktop, agentId, filePath) {
+  return readTextAt(base, desktop, agentId, filePath);
 }
 
 let serverListening = false;
@@ -105,7 +120,7 @@ try {
     assert.equal(response.status, 201, JSON.stringify(value));
     created.push(value);
   }
-  const [coordinator, specialist] = created;
+  let [coordinator, specialist] = created;
   assert.notEqual(coordinator.container, specialist.container);
   assert.notEqual(coordinator.network, specialist.network);
   assert.notEqual(coordinator.volume, specialist.volume);
@@ -139,6 +154,81 @@ try {
   void coordinatorInspect;
   void specialistInspect;
 
+  // Snapshot every active agent volume at one quiescent point. The manager
+  // stops both desktops, exports from read-only helper mounts, verifies SHA-256,
+  // publishes atomically, then restarts the original containers.
+  const backupResponse = await api('/backups', {
+    method: 'POST',
+    body: { scope: 'all' }
+  });
+  assert.equal(backupResponse.response.status, 201, JSON.stringify(backupResponse.value));
+  const volumeBackup = backupResponse.value;
+  assert.equal(volumeBackup.ok, true);
+  assert.equal(volumeBackup.volumeCount, 2);
+  assert.deepEqual(volumeBackup.agents.sort(), ['multi-coordinator', 'multi-specialist']);
+
+  const backupsListed = await api('/backups');
+  assert.equal(backupsListed.response.status, 200);
+  assert.ok(backupsListed.value.backups.some((item) => item.backupId === volumeBackup.backupId));
+
+  const oneAgentBackup = await api('/backups', {
+    method: 'POST',
+    body: { agentId: 'multi-specialist' }
+  });
+  assert.equal(oneAgentBackup.response.status, 201, JSON.stringify(oneAgentBackup.value));
+  assert.equal(oneAgentBackup.value.volumeCount, 1);
+  assert.deepEqual(oneAgentBackup.value.agents, ['multi-specialist']);
+
+  // Delete one agent (including its original Docker volume), then restore that
+  // agent alone. The pre-existing coordinator volume must remain untouched.
+  const originalSpecialistVolume = specialist.volume;
+  const deleted = await api('/desktops/' + specialist.id, { method: 'DELETE' });
+  assert.equal(deleted.response.status, 200, JSON.stringify(deleted.value));
+  const individualRestore = await api('/backups/' + volumeBackup.backupId + '/restore', {
+    method: 'POST',
+    body: { agentId: 'multi-specialist' }
+  });
+  assert.equal(individualRestore.response.status, 200, JSON.stringify(individualRestore.value));
+  assert.equal(individualRestore.value.restored.length, 1);
+  specialist = individualRestore.value.restored[0];
+  created[1] = specialist;
+  assert.notEqual(specialist.volume, originalSpecialistVolume);
+  assert.equal(await readText(specialist, 'multi-specialist', 'multi-container-proof.txt'), specialistText);
+  assert.equal(await readText(coordinator, 'multi-coordinator', 'multi-container-proof.txt'), coordinatorText);
+
+  // Restore the complete two-agent set into a second, clean manager state root.
+  // This exercises a new Docker volume/network/container mapping for every agent.
+  secondaryDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-volume-clean-restore-'));
+  secondaryManager = await createDesktopManager({
+    dataDir: secondaryDataDir,
+    volumeBackupDir: manager.volumeBackupDir,
+    token,
+    image: process.env.GROKBOT_DESKTOP_IMAGE ?? 'grokbot-desktop:dev',
+    viewerPortStart: 24000,
+    viewerPortEnd: 24020
+  });
+  secondaryServer = http.createServer((request, response) => { void secondaryManager.handle(request, response); });
+  await new Promise((resolve, reject) => {
+    secondaryServer.once('error', reject);
+    secondaryServer.listen(0, '127.0.0.1', resolve);
+  });
+  secondaryServerListening = true;
+  const secondaryBase = 'http://127.0.0.1:' + secondaryServer.address().port;
+  const completeRestore = await apiAt(secondaryBase, '/backups/' + volumeBackup.backupId + '/restore', {
+    method: 'POST',
+    body: {}
+  });
+  assert.equal(completeRestore.response.status, 200, JSON.stringify(completeRestore.value));
+  secondaryCreated.push(...completeRestore.value.restored);
+  assert.deepEqual(completeRestore.value.restoredAgents.sort(), ['multi-coordinator', 'multi-specialist']);
+  const restoredCoordinator = secondaryCreated.find((desktop) => desktop.agentId === 'multi-coordinator');
+  const restoredSpecialist = secondaryCreated.find((desktop) => desktop.agentId === 'multi-specialist');
+  assert.notEqual(restoredCoordinator.volume, coordinator.volume);
+  assert.notEqual(restoredSpecialist.volume, specialist.volume);
+  assert.equal(await readTextAt(secondaryBase, restoredCoordinator, 'multi-coordinator', 'multi-container-proof.txt'), coordinatorText);
+  assert.equal(await readTextAt(secondaryBase, restoredSpecialist, 'multi-specialist', 'multi-container-proof.txt'), specialistText);
+  await Promise.all([inspectDesktop(restoredCoordinator), inspectDesktop(restoredSpecialist)]);
+
   // Simulate a real container crash, then recover via the same authenticated
   // manager lifecycle route used by the Windows launcher.
   await dockerJson(['kill', specialist.container]);
@@ -157,9 +247,18 @@ try {
     }
   }
   assert.equal(recoveredContent, specialistText, String(lastError?.message ?? lastError));
-  console.log('Real two-container acceptance passed: private per-agent files, authorization boundary, dedicated networks/volumes, container privilege/resource limits, and persistent-home recovery after docker kill.');
+  console.log('Real Docker acceptance passed: per-agent workspace isolation, private named volumes, individual and complete volume backup/restore with new volume mappings, SHA-256 manifest verification, container privilege/resource limits, and persistent-home recovery after docker kill.');
 
 } finally {
+  if (secondaryServerListening) {
+    for (const desktop of [...secondaryCreated].reverse()) {
+      try { await apiAt('http://127.0.0.1:' + secondaryServer.address().port,
+        '/desktops/' + desktop.id, { method: 'DELETE' }); } catch {}
+    }
+    await new Promise((resolve) => secondaryServer.close(resolve));
+  }
+  await secondaryManager?.close().catch(() => {});
+  if (secondaryDataDir) await fs.rm(secondaryDataDir, { recursive: true, force: true });
   if (serverListening) {
     for (const desktop of [...created].reverse()) {
       try { await api('/desktops/' + desktop.id, { method: 'DELETE' }); } catch {}

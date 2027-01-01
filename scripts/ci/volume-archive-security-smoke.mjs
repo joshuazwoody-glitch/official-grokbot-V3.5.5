@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { execFile as execFileCallback } from 'node:child_process';
+import { promisify } from 'node:util';
+import {
+  exportDockerVolume, restoreDockerVolume
+} from '../../apps/desktop-manager/src/volume-backup.mjs';
+
+const execFile = promisify(execFileCallback);
+const image = process.env.GROKBOT_DESKTOP_IMAGE ?? 'grokbot-desktop:dev';
+const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-volume-security-'));
+const volumes = [];
+
+function volumeName() {
+  return 'grokbot-' + randomUUID().replaceAll('-', '').slice(0, 16) + '-home';
+}
+
+async function docker(args, options = {}) {
+  return execFile('docker', args, {
+    encoding: 'utf8',
+    windowsHide: true,
+    shell: false,
+    timeout: 60_000,
+    maxBuffer: 2 * 1024 * 1024,
+    ...options
+  });
+}
+
+async function createVolume(name) {
+  await docker(['volume', 'create', '--label', 'com.grokbot.managed=true', name]);
+  volumes.push(name);
+}
+
+async function seedVolume(name, command) {
+  await docker([
+    'run', '--rm', '--network', 'none', '--read-only', '--user', '0:0',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+    '--mount', `type=volume,src=${name},dst=/target`,
+    '--entrypoint', '/bin/sh', image, '-c', command
+  ]);
+}
+
+async function assertEmpty(name) {
+  await docker([
+    'run', '--rm', '--network', 'none', '--read-only', '--user', '10001:10001',
+    '--mount', `type=volume,src=${name},dst=/target,readonly`,
+    '--entrypoint', '/usr/bin/python3', image, '-c',
+    "import os,sys; sys.exit(0 if not os.listdir('/target') else 1)"
+  ]);
+}
+
+async function makeArchive(filename, kind) {
+  const script = String.raw`
+import io, tarfile, sys
+name, kind = sys.argv[1], sys.argv[2]
+with tarfile.open(name, 'w:gz', format=tarfile.PAX_FORMAT) as tf:
+    if kind == 'traversal':
+        item = tarfile.TarInfo('../escape.txt')
+        data = b'escape-attempt'
+        item.size = len(data)
+        tf.addfile(item, io.BytesIO(data))
+    elif kind == 'symlink':
+        item = tarfile.TarInfo('safe-link')
+        item.type = tarfile.SYMTYPE
+        item.linkname = '/etc/passwd'
+        tf.addfile(item)
+    elif kind == 'hardlink':
+        item = tarfile.TarInfo('safe-hardlink')
+        item.type = tarfile.LNKTYPE
+        item.linkname = 'existing-file'
+        tf.addfile(item)
+`;
+  await execFile('python3', ['-c', script, filename, kind], {
+    encoding: 'utf8', windowsHide: true, shell: false, timeout: 15_000
+  });
+}
+
+try {
+  const symlinkVolume = volumeName();
+  await createVolume(symlinkVolume);
+  await seedVolume(symlinkVolume, 'mkdir -p /target && printf sample > /target/file && ln -s /etc/passwd /target/link');
+  await assert.rejects(
+    () => exportDockerVolume({
+      image, volume: symlinkVolume,
+      destination: path.join(parent, 'symlink-volume.tar.gz')
+    }),
+    { code: 'VOLUME_BACKUP_EXPORT_FAILED' }
+  );
+
+  const hardlinkVolume = volumeName();
+  await createVolume(hardlinkVolume);
+  await seedVolume(hardlinkVolume, 'mkdir -p /target && printf sample > /target/file && ln /target/file /target/alias');
+  await assert.rejects(
+    () => exportDockerVolume({
+      image, volume: hardlinkVolume,
+      destination: path.join(parent, 'hardlink-volume.tar.gz')
+    }),
+    { code: 'VOLUME_BACKUP_EXPORT_FAILED' }
+  );
+
+  for (const kind of ['traversal', 'symlink', 'hardlink']) {
+    const targetVolume = volumeName();
+    await createVolume(targetVolume);
+    const archivePath = path.join(parent, kind + '.tar.gz');
+    await makeArchive(archivePath, kind);
+    await assert.rejects(
+      () => restoreDockerVolume({ image, volume: targetVolume, archivePath }),
+      { code: 'VOLUME_BACKUP_RESTORE_FAILED' }
+    );
+    await assertEmpty(targetVolume);
+  }
+
+  console.log('Docker named-volume archive security passed: symlink/hard-link source rejection, traversal/symlink/hard-link archive rejection, and clean-target preservation.');
+} finally {
+  for (const volume of volumes.reverse()) {
+    await docker(['volume', 'rm', '--force', volume]).catch(() => {});
+  }
+  await fs.rm(parent, { recursive: true, force: true });
+}
