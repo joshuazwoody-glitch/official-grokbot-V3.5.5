@@ -86,7 +86,7 @@ test('offline backup and clean restore preserve SQLite agents, history, tasks, m
     assert.equal((await restoredStore.getDagRun('backup-dag')).status, 'pending');
     const restoredArtifact = await restoredStore.readTaskArtifact('agent-a', taskArtifact.artifactId);
     assert.equal(restoredArtifact.content.toString('utf8'), 'Persist this report.');
-    const toolResult = await restoredTools.getToolResult('agent-a', TRACE);
+    const toolResult = await restoredTools.getResult('agent-a', TRACE);
     assert.equal(toolResult.artifact.id, TRACE);
     assert.match((await restoredTools.readArtifact('agent-a', TRACE)).output, /large tool result/);
   } finally {
