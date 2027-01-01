@@ -211,7 +211,6 @@ export function createAgentRuntime(options = {}) {
             controller.abort(new Error('Task lease heartbeat failed'));
           } finally { heartbeatBusy = false; }
         }, taskHeartbeatIntervalMs);
-        heartbeatTimer.unref?.();
       }
       await emit({ type: 'turn.started', agentId, taskId, at: startedAt });
       const assertLeaseActive = async () => {
