@@ -265,3 +265,16 @@ The source-level evaluation is pinned to [NVIDIA/NOCA commit 3e901c089916543881f
 - Enforceable outbound egress policy, DNS rebinding-resistant network enforcement, per-viewer noVNC authentication and Chromium sandbox hardening remain open.
 - Power-loss fault injection and end-to-end rollback of arbitrary external effects are not proven.
 - Real live cloud-provider credentials/models and complete dashboard user-flow E2E remain untested.
+
+
+## Current final handoff workflow — 2027-01-01
+
+- Branch implementation HEAD before the Windows runbook: `9f2bc1bf9d2ae6db807d9eb8d00b60faa46100ce`.
+- Full workflow [53197654211](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53197654211): **SUCCESS**, five of five jobs.
+- Linux job passed: desktop manager, tool registry, agent unit/system, runtime host, MCP supervisor, MCP control server, Docker image build, noVNC smoke, real two-container isolation/recovery, real multi-agent coordinator/specialist crash-recovery acceptance, and Docker named-volume backup/archive security acceptance.
+- Windows job passed: PowerShell/launcher validation, dependency installation, desktop manager, tool registry, agent unit/system, runtime host, MCP supervisor, and MCP control server suites.
+- Exact Node.js 22.22.3 agent unit/system tests passed on Ubuntu and Windows.
+- Dependency audit passed at the configured moderate threshold.
+- Runbook commit `4892ed3562925987171b64d819091c57dd8422fa` added `WINDOWS_TESTING_CHECKLIST.md`; its workflow [53202707592](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53202707592) was queued at the time of this documentation update. Its result is deliberately not assumed here.
+
+Automated tests and real Docker CI acceptance are verified as above. Physical Windows 11/Docker Desktop install, interactive dashboard/viewer, update/recovery, and user-host backup/restore remain NOT RUN.

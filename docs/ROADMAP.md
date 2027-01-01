@@ -97,3 +97,23 @@ PR #1 remains open, draft and unmerged.
 ## NVIDIA NOCA compatibility decision — 2027-01-01
 
 Source review pinned to NVIDIA/NOCA `main` commit `3e901c089916543881f0ca2b10014e2e4ef0be1e` is recorded in [NOCA_BACKEND_EVALUATION.md](decisions/NOCA_BACKEND_EVALUATION.md). Do not ship an adapter for the autonomous NOCA task runtime: it would create a second task owner, state store, provider router and approval workflow. A controller-only backend remains a conditional future option, but only with an isolated target/controller process bundle per GrokBot agent. No adapter or feature flag is implemented. GrokBot's Docker backend remains independent.
+
+
+## Final Windows testing handoff checkpoint — 2027-01-01
+
+Authoritative handoff commit: `4892ed3562925987171b64d819091c57dd8422fa`.
+Windows operator runbook: [WINDOWS_TESTING_CHECKLIST.md](../WINDOWS_TESTING_CHECKLIST.md) (from docs) / [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md) (from repository root).
+PR #1 remains OPEN, DRAFT, and UNMERGED.
+
+Latest completed full workflow on the preceding implementation commit `9f2bc1bf9d2ae6db807d9eb8d00b60faa46100ce`: [run 53197654211](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53197654211) — SUCCESS. Its five jobs passed: Linux desktop/software/Docker acceptance, Windows software and PowerShell validation, dependency audit, and exact Node.js 22.22.3 unit/system suites on Ubuntu and Windows. The checklist-only commit `4892ed3` has its own workflow queued as [run 53202707592](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53202707592); do not call that run passed until GitHub reports success.
+
+### Evidence boundaries
+
+- **Implemented:** documented source features and runtime paths are present in the branch; see the feature-specific sections above and the source code.
+- **Automated-test verified:** only the test groups and exact workflow runs listed in TEST_RESULTS are claimed.
+- **Real-Docker CI verified:** Linux GitHub Actions built the image and ran desktop/noVNC smoke, two-container isolation/recovery, multi-agent crash-recovery acceptance, and Docker volume archive security acceptance.
+- **Physical-Windows verified:** NOT YET. Windows GitHub-hosted runner tests do not equal Docker Desktop and interactive UI testing on the target laptop.
+- **Not implemented / not accepted:** authenticated per-desktop viewer gateway with WebSocket Origin/session controls; manager-only CDP with no host-published debugging port; Chromium sandbox enablement; enforceable destination-pinned egress; full dashboard browser-flow E2E; live vendor credentials; complete model-led multi-agent acceptance across independent live agent processes; arbitrary external-side-effect exactly-once reconciliation; complete memory/marketplace subsystem; automated uninstall.
+- **Security boundary:** keep this build loopback-only and single-user. The current noVNC/CDP path does not have a per-viewer authenticated gateway, Chromium currently uses `--no-sandbox`, and Docker containers share the host kernel. Do not expose services/viewers to LAN or internet or use the build for hostile/untrusted workloads.
+
+The Windows checklist's first recommended sequence is install → start → status → create one agent → configure one model → text conversation → create one desktop → viewer → stop/start → status. Back up important data before restore/update experiments. The offline application-data backup and Docker named-volume backup are separate; environment-only provider secrets are excluded.

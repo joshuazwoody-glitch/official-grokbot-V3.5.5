@@ -141,3 +141,17 @@ An initial POSIX-style directory-handle implementation failed on Windows CI and 
 - Full workflow [53186331976](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53186331976) passed all five jobs, including Docker build, noVNC, two-container isolation/recovery, named-volume backup/archive security, Windows runtime, exact Node.js 22.22.3 on both OSes, and dependency audit.
 
 The Docker daemon remains a trusted host boundary. This does not turn ordinary Docker containers into hostile-code or shared-kernel isolation.
+
+
+## Final handoff security status — 2027-01-01
+
+The following items remain OPEN and must not be treated as completed security controls:
+
+- no per-desktop authenticated viewer gateway; no short-lived, single-use, revocable viewer tickets;
+- no gateway WebSocket authentication / strict Origin-bound session upgrade;
+- no manager-only CDP architecture yet; CDP remains host-loopback published;
+- Chromium currently launches with `--no-sandbox`;
+- no enforceable outbound proxy with destination pinning for browser and terminal traffic;
+- Docker is not a hostile-code boundary and shares the host kernel.
+
+Operational rule for the Windows testing phase: single-user, trusted-local use only. Keep all service ports bound to loopback, do not use port forwarding, do not share viewer URLs, and do not run untrusted code or agents. The new root-level `SECURITY.md` points to this canonical detailed security model.

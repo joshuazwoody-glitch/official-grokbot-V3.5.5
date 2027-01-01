@@ -73,3 +73,10 @@ The manager binds to `127.0.0.1` by default. Every management API route except `
 ## License
 
 Original project material is licensed under Apache-2.0; see [LICENSE](LICENSE). Third-party and imported components retain their own license terms. Any code imported from Free-Grok-Bot must retain the applicable MIT copyright and permission notices.
+
+
+## Current testing handoff (2027-01-01)
+
+The current feature branch has a connected runtime dashboard, SQLite-backed agent/task persistence, multi-provider routing, MCP supervision, desktop tools, worker leases/fencing, durable messaging, DAG scheduling, artifact ownership, and offline plus Docker-volume backup/restore paths. Consult [development status](docs/DEVELOPMENT_STATUS.md), [test evidence](docs/TEST_RESULTS.md), and the [Windows 11 testing checklist](WINDOWS_TESTING_CHECKLIST.md) for the current boundary and exact operator steps.
+
+**Important security boundary:** this remains a trusted-local, single-user testing build. The desktop viewer/CDP path does not yet have a per-viewer authenticated gateway; Chromium currently uses `--no-sandbox`; Docker containers share the host kernel; and enforceable destination-pinned egress is not complete. Do not expose the manager, dashboard, viewer, or CDP to LAN/public networks. Physical Windows 11 acceptance has not yet been performed. CI results are not a substitute for testing on the target laptop.
