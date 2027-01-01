@@ -279,3 +279,112 @@ test('a cancellation written by an independent SQLite store aborts the active ru
   const task = await workerStore.getTask('agent-cancel', 'task-cancel');
   assert.equal(task.status, 'cancelled');
 });
+
+
+test('cross-process cancellation aborts an active tool executor and fences its result', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-runtime-tool-cancel-'));
+  const workerStore = createSqliteAgentStore({ dataDir: dir });
+  const controlStore = createSqliteAgentStore({ dataDir: dir });
+  const registry = createToolRegistry();
+  let notifyToolStarted;
+  const toolStarted = new Promise((resolve) => { notifyToolStarted = resolve; });
+  let notifyToolAborted;
+  const toolAborted = new Promise((resolve) => { notifyToolAborted = resolve; });
+  registry.register({
+    descriptor: echoDescriptor,
+    execute: async ({ signal }) => new Promise((resolve, reject) => {
+      notifyToolStarted();
+      signal.addEventListener('abort', () => {
+        notifyToolAborted();
+        reject(signal.reason ?? new Error('tool cancelled'));
+      }, { once: true });
+    })
+  });
+  registry.setAgentPolicy('agent-tool-cancel', {
+    toolIds: ['core.echo'], scopes: ['echo:read'], maxPermissionLevel: 'read-only'
+  });
+  const model = {
+    respond: async (request) => ({
+      output: [{
+        type: 'function_call', call_id: 'tool-cancel-call',
+        name: request.tools[0].name, arguments: JSON.stringify({ message: 'hold open' })
+      }]
+    })
+  };
+  const runtime = createAgentRuntime({
+    registry, model, store: workerStore,
+    taskLeaseMs: 1000, taskHeartbeatIntervalMs: 10
+  });
+  t.after(async () => {
+    await workerStore.close();
+    await controlStore.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const pending = runtime.runTurn({
+    agentId: 'agent-tool-cancel', taskId: 'task-tool-cancel', input: 'Run the tool.'
+  });
+  await toolStarted;
+  assert.equal(await controlStore.requestTaskCancellation(
+    'agent-tool-cancel', 'task-tool-cancel', 'cancel tool while active'
+  ), true);
+  await toolAborted;
+  await assert.rejects(pending);
+  const task = await workerStore.getTask('agent-tool-cancel', 'task-tool-cancel');
+  assert.equal(task.status, 'cancelled');
+  assert.equal(task.toolCalls, 1);
+  assert.equal(task.recoveryState, 'manual_review');
+  assert.ok(task.events.some((event) => event.type === 'task.cancel_requested' && event.requiresReconciliation));
+});
+
+test('a worker whose lease expires and is reassigned cannot commit its late model response', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-runtime-lease-reassign-'));
+  let now = 1_000_000;
+  const firstStore = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  const secondStore = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  let notifyFirstStarted;
+  const firstStarted = new Promise((resolve) => { notifyFirstStarted = resolve; });
+  let finishFirst;
+  const firstGate = new Promise((resolve) => { finishFirst = resolve; });
+  const firstRuntime = createAgentRuntime({
+    registry: createToolRegistry(), store: firstStore,
+    taskLeaseMs: 1000, taskHeartbeatIntervalMs: 900, taskMaxAttempts: 2,
+    model: { respond: async () => { notifyFirstStarted(); await firstGate; return answer('stale result'); } }
+  });
+  const secondRuntime = createAgentRuntime({
+    registry: createToolRegistry(), store: secondStore,
+    taskLeaseMs: 1000, taskHeartbeatIntervalMs: 900, taskMaxAttempts: 2,
+    model: { respond: async () => answer('reassigned result') }
+  });
+  t.after(async () => {
+    await firstStore.close();
+    await secondStore.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const staleTurn = firstRuntime.runTurn({
+    agentId: 'agent-expiry', taskId: 'task-expiry', input: 'Safe model-only task.'
+  });
+  await firstStarted;
+  const firstLease = await firstStore.getTaskLease('agent-expiry', 'task-expiry');
+  now = firstLease.expiresAt;
+  assert.deepEqual(await secondStore.recoverExpiredTaskLeases({ now }), [
+    { agentId: 'agent-expiry', taskId: 'task-expiry', status: 'interrupted' }
+  ]);
+  await secondStore.scheduleRecoverableTasks({ now, baseDelayMs: 100, maxDelayMs: 1000 });
+  now += 100;
+  const [retry] = await secondStore.claimDueTaskRetries({ ownerId: 'recovery-process', now });
+  assert.equal(retry.taskId, 'task-expiry');
+  const fresh = await secondRuntime.runTurn({
+    agentId: 'agent-expiry', taskId: 'task-expiry', input: 'Safe model-only task.',
+    attempt: 2, maxAttempts: 2, recoveryOwnerId: 'recovery-process'
+  });
+  assert.equal(fresh.status, 'completed');
+  finishFirst();
+  await assert.rejects(staleTurn);
+  const finalTask = await firstStore.getTask('agent-expiry', 'task-expiry');
+  assert.equal(finalTask.status, 'completed');
+  assert.equal(finalTask.attempt, 2);
+  assert.equal(finalTask.output, 'reassigned result');
+  const history = await firstStore.loadHistory('agent-expiry');
+  assert.ok(!history.some((item) => item.content?.[0]?.text === 'stale result'));
+  assert.ok(history.some((item) => item.content?.[0]?.text === 'reassigned result'));
+});

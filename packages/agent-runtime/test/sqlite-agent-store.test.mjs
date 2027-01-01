@@ -705,3 +705,36 @@ test('scheduler lease claims remain exclusive across independent processes and S
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM dag_runs').get().count, 1);
   } finally { await db.close(); }
 });
+
+
+test('cancellation and completion races resolve to one terminal task state', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-cancel-complete-race-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'race-agent', taskId: 'race-task', input: 'race', status: 'running' });
+  const lease = await store.claimTaskLease({
+    agentId: 'race-agent', taskId: 'race-task', ownerId: 'race-worker', leaseMs: 5000
+  });
+  const results = await Promise.allSettled([
+    store.updateTaskWithFence('race-agent', 'race-task', lease, {
+      status: 'completed', output: 'finished', finishedAt: new Date().toISOString()
+    }),
+    store.requestTaskCancellation('race-agent', 'race-task', 'raced with completion')
+  ]);
+  const task = await store.getTask('race-agent', 'race-task');
+  assert.ok(['completed', 'cancelled'].includes(task.status));
+  if (task.status === 'completed') {
+    assert.equal(results[0].status, 'fulfilled');
+    assert.equal(results[1].status, 'fulfilled');
+    assert.equal(results[1].value, false);
+    assert.equal(task.output, 'finished');
+  } else {
+    assert.equal(results[1].status, 'fulfilled');
+    assert.equal(results[1].value, true);
+    assert.notEqual(results[0].status, 'fulfilled');
+    await assert.rejects(
+      () => store.appendHistoryWithFence('race-agent', [{ role: 'assistant', content: 'late write' }], lease),
+      { code: 'STALE_FENCE' }
+    );
+  }
+});
