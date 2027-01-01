@@ -479,10 +479,12 @@
     const light = document.body.classList.toggle('light-theme');
     localStorage.setItem('grokbot_theme', light ? 'light' : 'dark');
     $('#theme-toggle').textContent = light ? '☾ Dark' : '☼ Theme';
+    $('#theme-toggle').setAttribute('aria-label', light ? 'Switch to dark theme' : 'Switch to light theme');
   });
   if (localStorage.getItem('grokbot_theme') === 'light') {
     document.body.classList.add('light-theme');
     $('#theme-toggle').textContent = '☾ Dark';
+    $('#theme-toggle').setAttribute('aria-label', 'Switch to dark theme');
   }
   $('#disconnect').addEventListener('click', () => {
     state.token = ''; sessionStorage.removeItem('grokbot_runtime_token');
