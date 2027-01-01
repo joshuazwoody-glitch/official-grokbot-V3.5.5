@@ -300,12 +300,14 @@ test('does not silently skip a legacy record when its previously imported SQLite
 });
 
 
-test('durable task leases fence stale owners and recover expired workers', async (t) => {
+test('durable task leases fence stale owners and recover expired workers through a retry claim', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-lease-fence-'));
   let now = 100_000;
   const store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
   t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
-  await store.createTask({ agentId: 'worker-a', taskId: 'task-lease', input: 'run', status: 'running' });
+  await store.createTask({
+    agentId: 'worker-a', taskId: 'task-lease', input: 'run', status: 'running', maxAttempts: 2
+  });
   const first = await store.claimTaskLease({ agentId: 'worker-a', taskId: 'task-lease', ownerId: 'process-a', leaseMs: 1000 });
   assert.equal(first.acquired, true);
   assert.equal(first.fencingToken, 1);
@@ -314,12 +316,73 @@ test('durable task leases fence stale owners and recover expired workers', async
   now = first.expiresAt;
   const recovered = await store.recoverExpiredTaskLeases();
   assert.deepEqual(recovered, [{ agentId: 'worker-a', taskId: 'task-lease', status: 'interrupted' }]);
-  const second = await store.claimTaskLease({ agentId: 'worker-a', taskId: 'task-lease', ownerId: 'process-b', leaseMs: 5000 });
+  const scheduled = await store.scheduleRecoverableTasks({ now, baseDelayMs: 100, maxDelayMs: 1000 });
+  assert.equal(scheduled[0].status, 'retry_wait');
+  assert.equal((await store.getTask('worker-a', 'task-lease')).nextRetryAt, now + 100);
+  await assert.rejects(
+    () => store.claimTaskLease({ agentId: 'worker-a', taskId: 'task-lease', ownerId: 'manual-replay' }),
+    { code: 'TASK_RECOVERY_REQUIRED' }
+  );
+  now += 100;
+  const claimed = await store.claimDueTaskRetries({ ownerId: 'retry-process', now });
+  assert.equal(claimed.length, 1);
+  assert.equal(claimed[0].status, 'retry_claimed');
+  assert.deepEqual(await store.claimDueTaskRetries({ ownerId: 'other-process', now }), []);
+  const second = await store.claimTaskLease({
+    agentId: 'worker-a', taskId: 'task-lease', ownerId: 'process-b',
+    recoveryOwnerId: 'retry-process', leaseMs: 5000
+  });
   assert.equal(second.acquired, true);
   assert.equal(second.fencingToken, 2);
   await assert.rejects(() => store.updateTaskWithFence('worker-a', 'task-lease', first, { status: 'completed' }), { code: 'STALE_FENCE' });
   assert.equal(await store.renewTaskLease({ ...second, leaseMs: 5000 }), true);
   assert.equal(await store.releaseTaskLease(second), true);
+});
+
+test('recovery sends tasks with uncertain tool effects to manual review and never retries them', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-recovery-manual-review-'));
+  let now = 150_000;
+  const store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({
+    agentId: 'worker-a', taskId: 'side-effect-task', input: 'possibly ran external action',
+    status: 'interrupted', maxAttempts: 2
+  });
+  await store.updateTask('worker-a', 'side-effect-task', {
+    toolCalls: 1,
+    event: { type: 'tool.execution_committed', toolId: 'filesystem.write', inputDigest: 'digest' }
+  });
+  const result = await store.scheduleRecoverableTasks({ now, baseDelayMs: 100 });
+  assert.deepEqual(result, [{ agentId: 'worker-a', taskId: 'side-effect-task', status: 'manual_review' }]);
+  const task = await store.getTask('worker-a', 'side-effect-task');
+  assert.equal(task.status, 'manual_review');
+  assert.equal(task.recoveryState, 'manual_review');
+  assert.match(task.error, /Automatic retry blocked/);
+  assert.deepEqual(await store.claimDueTaskRetries({ ownerId: 'review-runner', now: now + 100_000 }), []);
+});
+
+test('recovery records exhausted attempts and applies bounded exponential backoff metadata', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-recovery-backoff-'));
+  let now = 175_000;
+  const store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({
+    agentId: 'worker-a', taskId: 'retry-first', input: 'safe model-only work',
+    status: 'failed', attempt: 1, maxAttempts: 2
+  });
+  await store.updateTask('worker-a', 'retry-first', { error: 'temporary model timeout' });
+  const first = await store.scheduleRecoverableTasks({ now, baseDelayMs: 250, maxDelayMs: 500 });
+  assert.equal(first[0].nextRetryAt, now + 250);
+  assert.equal((await store.getTask('worker-a', 'retry-first')).retryHistory[0].reason, 'temporary model timeout');
+  await store.createTask({
+    agentId: 'worker-a', taskId: 'retry-exhausted', input: 'already used all attempts',
+    status: 'interrupted', attempt: 2, maxAttempts: 2
+  });
+  const exhausted = await store.scheduleRecoverableTasks({ now, baseDelayMs: 250, maxDelayMs: 500 });
+  assert.ok(exhausted.some((item) => item.taskId === 'retry-exhausted' && item.status === 'failed'));
+  const final = await store.getTask('worker-a', 'retry-exhausted');
+  assert.equal(final.recoveryState, 'exhausted');
+  assert.equal(final.retryHistory[0].decision, 'exhausted');
 });
 
 test('durable messages are idempotent and reject message ID content conflicts', async (t) => {
