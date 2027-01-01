@@ -124,7 +124,7 @@ export function createDagScheduler(options = {}) {
     return { maxConcurrent, leaseMs, pollIntervalMs, maxWaitMs };
   }
 
-  async function validateAgentsAndExternalDependencies(graph) {
+  async function validateAgentsAndExternalDependencies(graph, { requireExternalCompleted = true } = {}) {
     const configs = new Map();
     const nodeKeys = new Set(graph.map((node) => taskKey(node.agentId, node.taskId)));
     for (const node of graph) {
@@ -134,7 +134,7 @@ export function createDagScheduler(options = {}) {
       for (const dependency of node.dependencies) {
         if (nodeKeys.has(taskKey(dependency.agentId, dependency.taskId))) continue;
         const external = await store.getTask(dependency.agentId, dependency.taskId);
-        if (!external || external.status !== 'completed') {
+        if (requireExternalCompleted && (!external || external.status !== 'completed')) {
           throw new Error('External DAG dependency must already be completed: ' + dependency.taskId);
         }
       }
@@ -283,7 +283,14 @@ export function createDagScheduler(options = {}) {
     try {
       run = await store.getDagRun(dagRunId);
       const graph = run.graph;
-      const configs = await validateAgentsAndExternalDependencies(graph);
+      const currentGraphHash = createHash('sha256')
+        .update(JSON.stringify({ graph, options: run.options }), 'utf8').digest('hex');
+      if (currentGraphHash !== run.graphHash) {
+        const error = new Error('Persisted DAG graph or scheduler options failed integrity verification');
+        error.code = 'DAG_GRAPH_INTEGRITY';
+        throw error;
+      }
+      const configs = await validateAgentsAndExternalDependencies(graph, { requireExternalCompleted: false });
       // Reap expired worker leases before deciding whether a running task is still owned.
       await store.recoverExpiredTaskLeases();
       while (true) {
@@ -302,7 +309,8 @@ export function createDagScheduler(options = {}) {
             store.getTask(dependency.agentId, dependency.taskId)
           ));
           const failedDependency = dependencies.find((dependency) =>
-            !dependency || TERMINAL_FAILURES.has(dependency.status)
+            !dependency || TERMINAL_FAILURES.has(dependency.status) ||
+            ['interrupted', 'stalled', 'retry_wait', 'retry_claimed'].includes(dependency.status)
           );
           if (failedDependency) {
             const dependencyName = failedDependency?.taskId ?? 'missing prerequisite';
@@ -431,7 +439,7 @@ export function createDagScheduler(options = {}) {
         }
 
         const running = currentTasks.some((task) => task?.status === 'running') || activeWorkerIds.size > 0;
-        if (!running && !changed) {
+        if (!running && !changed && activeWorkerIds.size === 0) {
           result = { tasks: currentTasks.map(taskSummary) };
           await store.updateDagRunWithFence(dagRunId, lease, {
             status: 'failed', result, error: 'DAG scheduler found unresolved tasks with no runnable dependency path.'
@@ -468,11 +476,18 @@ export function createDagScheduler(options = {}) {
     const runs = await store.listRecoverableDagRuns({ limit });
     const resumed = [];
     for (const run of runs) {
-      const result = await resumeDag(run.dagRunId, resumeOptions);
-      resumed.push({
-        dagRunId: run.dagRunId, status: result.status,
-        busy: result.busy === true, ok: result.ok === true
-      });
+      try {
+        const result = await resumeDag(run.dagRunId, resumeOptions);
+        resumed.push({
+          dagRunId: run.dagRunId, status: result.status,
+          busy: result.busy === true, ok: result.ok === true
+        });
+      } catch (error) {
+        resumed.push({
+          dagRunId: run.dagRunId, status: 'interrupted', busy: false, ok: false,
+          error: String(error?.message ?? error).slice(0, 500)
+        });
+      }
     }
     return { resumed, supported: true };
   }

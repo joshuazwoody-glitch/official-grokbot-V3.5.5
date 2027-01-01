@@ -557,6 +557,9 @@ export function createGrokBotSystem(options = {}) {
     resumeDag: (dagRunId, resumeOptions) => dagScheduler.resumeDag(dagRunId, resumeOptions),
     resumePendingDagRuns: (resumeOptions) => dagScheduler.resumePending(resumeOptions),
     listDagRuns: (runOptions) => agentStore.listDagRuns?.(runOptions) ?? Promise.resolve([]),
+    resumeDag: (dagRunId, resumeOptions) => dagScheduler.resumeDag(dagRunId, resumeOptions),
+    resumePendingDagRuns: (resumeOptions) => dagScheduler.resumePending(resumeOptions),
+    listDagRuns: (runOptions) => agentStore.listDagRuns?.(runOptions) ?? Promise.resolve([]),
     cancelDelegation: (coordinatorAgentId, workerTaskId) =>
       orchestratorAdapter.cancel(coordinatorAgentId, workerTaskId),
     cancelTask: async (agentId, taskId, reason) => {
