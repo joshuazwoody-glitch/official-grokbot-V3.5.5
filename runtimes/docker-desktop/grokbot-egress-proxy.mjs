@@ -152,7 +152,6 @@ export async function authorizeDestination(host, port, rules, lookup = dns.looku
           error.code = 'EGRESS_DNS_FAILED';
           reject(error);
         }, lookupTimeoutMs);
-        timeout.unref?.();
       })
     ]);
   } catch {
