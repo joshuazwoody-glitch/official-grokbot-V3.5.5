@@ -199,12 +199,19 @@ try {
   // Real Docker-level default-deny check: direct sockets and cloud metadata
   // cannot bypass the proxy, while the unconfigured proxy rejects HTTP.
   for (const desktop of [coordinator, specialist]) {
-    for (const destination of ['http://1.1.1.1/', 'http://169.254.169.254/latest/meta-data/']) {
+    for (const destination of [
+      'http://1.1.1.1/',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://[2606:4700:4700::1111]/'
+    ]) {
       await assert.rejects(() => dockerJson([
-        'container', 'exec', desktop.container, '/usr/bin/curl',
-        '--noproxy', '*', '--connect-timeout', '2', '--max-time', '4',
+        'container', 'exec', desktop.container, 'env',
+        '-u', 'HTTP_PROXY', '-u', 'HTTPS_PROXY', '-u', 'ALL_PROXY',
+        '-u', 'http_proxy', '-u', 'https_proxy', '-u', 'all_proxy',
+        '/usr/bin/curl', '--noproxy', '*', '-g',
+        '--connect-timeout', '2', '--max-time', '4',
         '-sS', '-o', '/dev/null', '-w', '%{http_code}', destination
-      ]), 'direct internet and metadata requests must fail on an internal-only agent network');
+      ]), 'direct IPv4/IPv6 internet and metadata requests must fail even with all proxy variables removed');
     }
     for (const destination of ['http://example.com/', 'http://169.254.169.254/latest/meta-data/',
       'http://127.0.0.1:8890/health']) {
@@ -235,6 +242,73 @@ try {
     '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'http://example.com/'
   ]);
   assert.equal(deniedPort.trim(), '403', 'the per-agent policy must enforce destination ports');
+
+  // Policies are independent: the specialist remains default-deny even after
+  // the coordinator receives an allow rule for the same public hostname.
+  const specialistDenied = await dockerJson([
+    'container', 'exec', specialist.container, '/usr/bin/curl',
+    '--proxy', 'http://grokbot-egress-proxy:3128', '--noproxy', '',
+    '--connect-timeout', '3', '--max-time', '5',
+    '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'https://example.com/'
+  ]);
+  assert.equal(specialistDenied.trim(), '403', 'one agent policy must not grant another agent egress');
+
+  for (const destination of [
+    'http://10.0.0.1/',
+    'http://192.168.1.1/',
+    'http://127.0.0.1:8890/health',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::1]/',
+    'http://[fd00::1]/',
+    'http://[fe80::1]/'
+  ]) {
+    const denied = await dockerJson([
+      'container', 'exec', coordinator.container, '/usr/bin/curl',
+      '--proxy', 'http://grokbot-egress-proxy:3128', '--noproxy', '', '-g',
+      '--connect-timeout', '3', '--max-time', '5',
+      '-sS', '-o', '/dev/null', '-w', '%{http_code}', destination
+    ]);
+    assert.equal(denied.trim(), '403', 'proxy must reject private, loopback, link-local, metadata and IPv6 special destinations');
+  }
+
+  // The specialist proxy is not reachable through the coordinator's private
+  // network; each desktop can reach only the proxy attached to its own network.
+  const specialistProxyName = 'grokbot-' + specialist.id.replaceAll('-', '').slice(0, 16) + '-proxy';
+  const specialistProxy = JSON.parse(await dockerJson(['inspect', specialistProxyName]))[0];
+  const specialistProxyIp = specialistProxy.NetworkSettings.Networks[specialist.egressNetwork].IPAddress;
+  assert.ok(specialistProxyIp);
+  await assert.rejects(() => dockerJson([
+    'container', 'exec', coordinator.container, '/usr/bin/curl',
+    '--proxy', 'http://' + specialistProxyIp + ':3128', '--noproxy', '',
+    '--connect-timeout', '2', '--max-time', '4',
+    '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'https://example.com/'
+  ]), 'an agent must not reach another agent egress proxy');
+
+  // A stopped proxy must remove outbound access. The manager's normal start
+  // path must restore the owned proxy before restarting the desktop.
+  const coordinatorProxyName = 'grokbot-' + coordinator.id.replaceAll('-', '').slice(0, 16) + '-proxy';
+  await dockerJson(['container', 'stop', coordinatorProxyName]);
+  await assert.rejects(() => dockerJson([
+    'container', 'exec', coordinator.container, '/usr/bin/curl',
+    '--proxy', 'http://grokbot-egress-proxy:3128', '--noproxy', '',
+    '--connect-timeout', '2', '--max-time', '4',
+    '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'https://example.com/'
+  ]), 'stopping the per-agent proxy must remove outbound access');
+  const restarted = await api('/desktops/' + coordinator.id + '/start', { method: 'POST' });
+  assert.equal(restarted.response.status, 200, JSON.stringify(restarted.value));
+  const proxyRecovered = JSON.parse(await dockerJson(['inspect', coordinatorProxyName]))[0];
+  assert.equal(proxyRecovered.State.Running, true, 'manager start must restore its stopped proxy');
+  await dockerJson(['kill', coordinator.container]);
+  const desktopRecovered = await api('/desktops/' + coordinator.id + '/start', { method: 'POST' });
+  assert.equal(desktopRecovered.response.status, 200, JSON.stringify(desktopRecovered.value));
+  assert.equal(desktopRecovered.value.status, 'running');
+  await assert.rejects(() => dockerJson([
+    'container', 'exec', coordinator.container, 'env',
+    '-u', 'HTTP_PROXY', '-u', 'HTTPS_PROXY', '-u', 'ALL_PROXY',
+    '-u', 'http_proxy', '-u', 'https_proxy', '-u', 'all_proxy',
+    '/usr/bin/curl', '--noproxy', '*', '--connect-timeout', '2', '--max-time', '4',
+    '-sS', '-o', '/dev/null', 'http://1.1.1.1/'
+  ]), 'desktop restart must not restore a direct outbound route');
 
   // Snapshot every active agent volume at one quiescent point. The manager
   // stops both desktops, exports from read-only helper mounts, verifies SHA-256,
@@ -335,7 +409,7 @@ try {
     }
   }
   assert.equal(recoveredContent, specialistText, String(lastError?.message ?? lastError));
-  console.log('Real Docker acceptance passed: per-agent workspace isolation, internal-only agent networks, default-deny egress with direct-route and metadata bypass rejection, allowlisted HTTPS proxy egress and port enforcement, private named volumes, individual and complete volume backup/restore, SHA-256 verification, resource limits, and persistent-home recovery after docker kill.');
+  console.log('Real Docker acceptance passed: per-agent workspace isolation, internal-only agent networks, default-deny egress with proxy-environment removal, IPv4/IPv6 direct-route and metadata bypass rejection, per-agent policy isolation, private-address rejection, cross-agent proxy denial, proxy-stop fail-closed recovery, allowlisted HTTPS proxy egress and port enforcement, private named volumes, individual and complete volume backup/restore, SHA-256 verification, resource limits, and persistent-home recovery after docker kill.');
 
 } finally {
   if (secondaryServerListening) {
