@@ -1039,6 +1039,18 @@ export function createSqliteAgentStore(options = {}) {
     if (!before.isDirectory() || before.isSymbolicLink()) {
       throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory must be a real directory, not a symbolic link');
     }
+    if (process.platform === 'win32') {
+      // Directory handles cannot be safely opened/chmodded with the POSIX
+      // flags on Windows. Do not perform a path-based chmod that could follow
+      // a reparse point; the user-profile parent supplies inherited ACLs.
+      const verified = await lstat(taskArtifactsDir);
+      if (!verified.isDirectory() || verified.isSymbolicLink() ||
+          verified.dev !== before.dev ||
+          (before.ino !== 0 && verified.ino !== 0 && verified.ino !== before.ino)) {
+        throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory changed during validation');
+      }
+      return;
+    }
     let handle;
     try {
       handle = await open(

@@ -164,7 +164,7 @@ function validateStdio(stdio) {
   return {
     command: stdio.command,
     args: [...(stdio.args ?? [])],
-    ...(workingDirectory ? { cwd: workingDirectory } : {}),
+    ...(stdio.cwd ? { cwd: stdio.cwd } : {}),
     trustAcknowledged: true,
     executionBoundary: 'trusted-host',
     environmentRefs: { ...refs }
@@ -585,7 +585,7 @@ export function createSdkMcpConnectorFactory(options = {}) {
     const transport = new StdioClientTransport({
       command: stdio.command,
       args: [...stdio.args],
-      ...(stdio.cwd ? { cwd: stdio.cwd } : {}),
+      ...(workingDirectory ? { cwd: workingDirectory } : {}),
       env: { ...platformEnv, ...secretEnv },
       stderr: 'pipe'
     });
