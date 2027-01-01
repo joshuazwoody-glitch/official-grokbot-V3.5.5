@@ -116,3 +116,28 @@ test('tool result store refuses symlinked artifact directories and log files', a
   }), { code: 'STORE_PATH_UNSAFE' });
   assert.equal(await fs.readFile(outsideFile, 'utf8'), 'outside-original\\n');
 });
+
+
+test('tool result store rejects hard-linked audit files to prevent writes through aliases', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-tool-store-hardlink-'));
+  const dataDir = path.join(parent, 'store');
+  const outsideFile = path.join(parent, 'outside-audit.jsonl');
+  await fs.mkdir(dataDir);
+  await fs.writeFile(outsideFile, 'outside-original\\n', 'utf8');
+  try {
+    await fs.link(outsideFile, path.join(dataDir, 'audit.jsonl'));
+  } catch (error) {
+    await fs.rm(parent, { recursive: true, force: true });
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error?.code)) {
+      t.skip('hard-link creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  const store = createFileToolStore({ dataDir });
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+  await assert.rejects(() => store.onAudit({
+    agentId: 'agent-a', taskId: 'hardlink-task', toolId: 'core.echo', ok: true
+  }), { code: 'STORE_PATH_UNSAFE' });
+  assert.equal(await fs.readFile(outsideFile, 'utf8'), 'outside-original\\n');
+});

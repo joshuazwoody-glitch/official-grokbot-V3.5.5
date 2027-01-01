@@ -130,6 +130,7 @@ export function createFileToolStore(options = {}) {
       const opened = await handle.stat();
       const after = await lstat(target);
       if (!opened.isFile() || !after.isFile() || after.isSymbolicLink() ||
+          opened.nlink > 1 || after.nlink > 1 ||
           opened.dev !== after.dev ||
           (opened.ino !== 0 && after.ino !== 0 && opened.ino !== after.ino) ||
           (before && (before.dev !== after.dev ||
