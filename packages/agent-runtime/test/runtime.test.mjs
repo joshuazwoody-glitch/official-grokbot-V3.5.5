@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createToolRegistry } from '../../tool-system/src/registry.mjs';
 import { createFileAgentStore } from '../src/agent-store.mjs';
+import { createSqliteAgentStore } from '../src/sqlite-agent-store.mjs';
 import { createAgentRuntime } from '../src/runtime.mjs';
 
 const echoDescriptor = {
@@ -201,4 +202,41 @@ test('same-agent turns are serialized and history survives a runtime restart', a
   const history = await restartedStore.loadHistory('agent-a');
   assert.ok(history.some((item) => item.content === 'first turn'));
   assert.ok(history.some((item) => item.content === 'second turn'));
+});
+
+
+test('SQLite-backed runtime claims a durable lease before executing and rejects a competing runtime', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-runtime-lease-'));
+  const firstStore = createSqliteAgentStore({ dataDir: dir });
+  const secondStore = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => {
+    await firstStore.close();
+    await secondStore.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  let notifyModel;
+  const modelStarted = new Promise((resolve) => { notifyModel = resolve; });
+  let finishModel;
+  const modelGate = new Promise((resolve) => { finishModel = resolve; });
+  let executions = 0;
+  const firstRuntime = createAgentRuntime({
+    registry: createToolRegistry(), store: firstStore,
+    model: { respond: async () => { executions++; notifyModel(); await modelGate; return answer('finished'); } }
+  });
+  const secondRuntime = createAgentRuntime({
+    registry: createToolRegistry(), store: secondStore,
+    model: { respond: async () => { executions++; return answer('duplicate'); } }
+  });
+  const first = firstRuntime.runTurn({ agentId: 'agent-shared', taskId: 'task-shared', input: 'Do the work.' });
+  await modelStarted;
+  await assert.rejects(
+    () => secondRuntime.runTurn({ agentId: 'agent-shared', taskId: 'task-shared', input: 'Do the work again.' }),
+    { code: 'TASK_LEASE_BUSY' }
+  );
+  assert.equal(executions, 1);
+  finishModel();
+  const result = await first;
+  assert.equal(result.status, 'completed');
+  const task = await firstStore.getTask('agent-shared', 'task-shared');
+  assert.equal(task.status, 'completed');
 });
