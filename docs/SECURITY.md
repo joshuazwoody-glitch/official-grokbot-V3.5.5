@@ -17,7 +17,7 @@ The control plane enforces identity and policy. Agents, MCP servers, websites, s
 - Publish noVNC only to host loopback.
 - Non-root UID, dropped capabilities, no-new-privileges, CPU/memory/process/tmpfs/shared-memory bounds.
 - Read-only root filesystem, explicit writable paths, no host home/repository mount, Docker socket, secrets or other desktop data.
-- Container has outbound network access for browser use; egress allowlists/proxy are future work.
+- Desktop containers use an internal-only bridge and a dedicated manager-controlled egress proxy. The default policy denies outbound traffic; per-agent DNS-hostname/port allowlists are enforced by the proxy. The agent container does not receive host proxy bypass variables or a direct route.
 
 **Important:** normal Docker containers share the host kernel. This POC is for local development and trusted workloads only, not hostile code or untrusted public multi-tenant use. It is not equivalent to a microVM. noVNC has no per-viewer auth proxy yet; loopback host access is the POC trust assumption.
 
@@ -57,7 +57,7 @@ Disable compromised tool/server, revoke credentials, stop affected desktops, pre
 - The CDP endpoint has no separate authentication proxy in this POC. Treat the host as trusted and single-user. Do not deploy it on a shared host or expose it to other accounts/networks.
 - Chromium currently starts with --no-sandbox to run inside the constrained trusted-local container. This reduces browser isolation; the Docker container is not a hostile-code boundary.
 - Browser network access is disabled by default. Administrators may configure exact hostnames through GROKBOT_BROWSER_ALLOWED_HOSTS; agents cannot change this policy. URLs and subresource requests are checked against the allowlist and DNS-resolved addresses.
-- DNS checks do not eliminate DNS rebinding or time-of-check/time-of-use risk. Enforce network egress through a dedicated proxy/firewall with destination pinning before untrusted browsing.
+- Browser and terminal egress are routed through the per-desktop proxy. The proxy rejects private/reserved destinations, non-allowlisted hostnames and ports, direct IPv4/IPv6 bypass routes, metadata-service bypasses and cross-agent proxy use; proxy failure is fail-closed. This is CI-verified defense-in-depth, not a reason to run hostile code or expose the host.
 - Navigation, clicks and form fills require central human approval. No arbitrary page JavaScript evaluation is exposed. Website text and links are untrusted content.
 
 ## Agent roles and delegation
@@ -79,7 +79,7 @@ Disable compromised tool/server, revoke credentials, stop affected desktops, pre
 - The shell starts in `/home/grokbot/workspace`; requested working directories must be relative to that workspace and resolve inside it. Each command has an 8 KiB input cap, a 1-120 second wall-clock deadline, a 64 KiB combined output cap, a 64 MiB per-file write limit, no core dumps and a 128-file-descriptor limit. A desktop may run at most three jobs at once and retains at most 50 recent job records. The container additionally has 2 GiB memory, 2 CPU and 256 PID limits.
 - Commands are started asynchronously and return an opaque UUID. Poll and cancel requests are resolved only against the same agent's desktop, preventing cross-agent command control. Cancellation signals the command's process group; deliberately daemonized processes that escape that process group remain bounded by the container's overall resource limits and may require desktop stop/restart.
 - The developer image includes Git, Node.js 22/npm, Python 3 and native build tools. A default global Git commit identity (`GrokBot Agent <agent@grokbot.local>`) is installed for local commits and can be overridden in the agent's own Git configuration. No SSH keys, Git credentials, provider keys or host environment variables are passed to the shell. Git clone is therefore suitable for public repositories; private repository access needs a separate, reviewed credential flow.
-- The isolated bridge network currently permits outbound traffic for dependency installation, public Git operations and browser use. There is not yet an egress proxy or destination allowlist for terminal commands. Container execution is still trusted-local only: Docker containers share the host kernel, and a shell agent can read ordinary files inside its own container even though its working directory is constrained.
+- The isolated bridge network is internal-only. Outbound access is mediated by the per-desktop egress proxy with default-deny, per-agent allowlists, private-address rejection, bypass prevention and fail-closed behavior. Only explicitly permitted DNS hostnames and ports are reachable. Public Git/dependency access therefore requires an administrator to allow the relevant hosts. Container execution is still trusted-local only: Docker containers share the host kernel, and a shell agent can read ordinary files inside its own container even though its working directory is constrained.
 
 
 ## Dashboard and registry invocation
@@ -125,7 +125,7 @@ An initial POSIX-style directory-handle implementation failed on Windows CI and 
 
 - Docker containers share the host kernel. The POC is trusted-local, not a microVM or hardened hostile-code/public multi-tenant boundary.
 - Chromium currently uses `--no-sandbox`. CDP and noVNC are host-loopback published but have no separate per-viewer authentication proxy.
-- Browser and terminal egress is not enforced by a destination-pinning proxy/firewall. DNS validation does not eliminate rebinding or TOCTOU risks.
+- Browser and terminal egress is enforced by a dedicated per-desktop proxy and internal-only Docker networking; bypass, private destinations, cross-agent access and proxy failure are covered by real-Docker CI. Disk quotas and retention remain future hardening work.
 - The offline filesystem backup does not include Docker named home volumes, environment-only provider keys or external secret stores. Named home volumes now have a separate authenticated manager API with verified archive/restore; external secrets remain separately managed.
 - The two-container smoke proves workspace isolation and container recovery; it is not a complete model-driven coordinator/specialist scenario.
 - Actual Windows 11/Docker Desktop host acceptance, full dashboard browser E2E, live provider credentials and external-side-effect exactly-once recovery remain untested.

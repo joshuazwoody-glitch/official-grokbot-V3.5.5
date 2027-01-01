@@ -278,3 +278,15 @@ The source-level evaluation is pinned to [NVIDIA/NOCA commit 3e901c089916543881f
 - Runbook commit `4892ed3562925987171b64d819091c57dd8422fa` added `WINDOWS_TESTING_CHECKLIST.md`; its workflow [53202707592](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53202707592) was queued at the time of this documentation update. Its result is deliberately not assumed here.
 
 Automated tests and real Docker CI acceptance are verified as above. Physical Windows 11/Docker Desktop install, interactive dashboard/viewer, update/recovery, and user-host backup/restore remain NOT RUN.
+
+
+## Acceptance clarification from workflow logs — 2027-01-01
+
+The Linux job for the final handoff workflow includes the following real-Docker evidence (the job log, not a mock-only unit test):
+
+- Egress: per-agent internal-only networking, default-deny outbound behavior, removal of inherited proxy bypass variables, IPv4/IPv6 direct-route and metadata bypass rejection, private-address rejection, cross-agent proxy denial, fail-closed proxy-stop behavior, and allowlisted HTTPS proxy egress with port enforcement.
+- Multi-agent: Quinn/coordinator delegated to three separate specialist processes and Docker desktops; researcher/developer dependencies, durable messages, owner-authorized artifacts and final assembly were verified. A tester process crashed after one recorded side effect; recovery placed the task in `manual_review` without replaying the side effect. Model responses were deterministic local fixtures, not live vendor calls.
+- Desktop: image build and noVNC/X11/Playwright smoke passed; the smoke also checked filesystem traversal/symlink rejection and terminal execution, cancellation, timeout and output bounds.
+- Docker volume archives: arbitrary source symlink/hard-link/socket rejection, exact transient runtime-entry omission, traversal/symlink/hard-link archive rejection, and clean-target preservation passed.
+
+These acceptance results supersede earlier statements in this file that Docker named-volume backup/restore, egress enforcement, or a real multi-process coordinator/specialist Docker scenario were not implemented. Physical Windows 11 acceptance, authenticated per-viewer gateway, manager-only CDP, Chromium sandbox hardening, live provider credentials and full dashboard user-flow browser E2E remain separate.

@@ -75,16 +75,16 @@ This is automated GitHub-hosted CI evidence. It is not proof of operation on the
 ## Stage 3 — reliable multi-agent orchestration (in progress)
 - Implemented: SQLite worker leases, monotonic fencing tokens, automatic runtime claim/renew/release, fenced writes, persisted tool side-effect boundaries, durable cross-process cancellation, expired-lease recovery, leased message delivery/acknowledgement, and DAG scheduling with cycle detection and dependency failure propagation.
 - Implemented and CI-tested: two-process same-task claim exclusion, shared worker-capacity limits, runtime lease competition, cancellation via an independent SQLite connection, deterministic lease expiry/reassignment, stale-fence rejection, durable message deduplication/claim recovery, DAG order/cycle/failure handling.
-- Remaining: a complete model-driven coordinator-led scenario using independent agent processes and Docker containers during a worker crash; reconciliation for arbitrary external side effects; operational retention and quotas. The existing real two-container test proves desktop/file isolation and container recovery, not a full cognitive workflow.
+- Remaining: reconciliation for arbitrary external side effects; operational retention and quotas. The separate real multi-agent Docker acceptance now proves coordinator delegation to three specialist processes/desktops, dependency handling, durable messages, owner-authorized artifacts, final assembly, and manual-review recovery after a side-effecting worker crash using deterministic local model fixtures.
 
 ### Agent collaboration
 - Durable DAG scheduling, leases and safe bounded retries are implemented and CI-tested.
 - Structured at-least-once worker messaging carries stable message IDs for handler-level idempotency.
 - Shared artifacts are versioned, integrity-checked and owner-authorized.
-- A complete model-driven coordinator/specialist acceptance across independent containers remains outstanding.
+- A real multi-process coordinator/specialist acceptance across Docker desktops now passes with deterministic local model fixtures; live vendor-provider-driven acceptance remains outstanding.
 
 ### Security and host acceptance
-- Remaining: disk quotas, enforceable egress proxy/destination pinning, CDP/noVNC viewer authentication, retention controls and stronger isolation before hostile/shared-host use.
+- Remaining: disk quotas, CDP/noVNC viewer authentication, retention controls and stronger isolation before hostile/shared-host use. Egress is now proxy-enforced and covered by real-Docker CI.
 - Two-container isolation/recovery and browser automation smoke pass Linux CI; full dashboard user-flow browser E2E remains outstanding.
 - Actual Windows 11/Docker Desktop clean install/start/stop/update, interactive viewer/takeover, port-conflict handling and recovery have NOT been run on the user's host. GitHub Windows CI is not host acceptance.
 - Docker named home volumes have a separate manager-owned backup/restore API with archive verification and real Docker acceptance. Environment-only keys and external secret stores remain outside both backup paths.

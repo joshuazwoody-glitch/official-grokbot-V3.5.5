@@ -4,7 +4,7 @@ The canonical detailed security model, threat boundaries, implemented controls, 
 
 ## Current testing boundary
 
-This is a trusted-local, single-user testing build. The desktop viewer and CDP paths do not yet have a per-viewer authenticated gateway; Chromium currently starts with `--no-sandbox`; Docker containers share the host kernel; and outbound destination-pinned egress is not complete.
+This is a trusted-local, single-user testing build. The desktop viewer and CDP paths do not yet have a per-viewer authenticated gateway; Chromium currently starts with `--no-sandbox`; Docker containers share the host kernel; and browser/terminal outbound traffic is mediated by a default-deny per-desktop egress proxy with real-Docker CI coverage.
 
 Keep all services loopback-only. Do not expose the dashboard, manager, noVNC viewer, or CDP port to a LAN or the public internet. Do not run hostile/untrusted code or use this as a multi-tenant service.
 
