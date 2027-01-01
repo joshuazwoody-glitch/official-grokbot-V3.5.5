@@ -146,15 +146,14 @@ test('a persisted DAG resumes after store restart using a new scheduler fencing 
 test('multiple scheduler instances cannot drive the same persisted DAG run', async (t) => {
   const { store, scheduler } = await setup(t, async () => answer('done'));
   const nodes = [{ agentId: 'agent-a', taskId: 'claimed-dag-node', input: 'node' }];
+  const graph = nodes.map((node) => ({ ...node, dependencies: [], assignedRole: null }));
+  const schedulerOptions = { maxConcurrent: 1, leaseMs: 30_000, pollIntervalMs: 250 };
   await store.createDagRun({
     dagRunId: 'dag-multi-scheduler',
-    graphHash: createHash('sha256').update(JSON.stringify({
-      graph: nodes.map((node) => ({ ...node, assignedRole: null })),
-      options: { maxConcurrent: 1, leaseMs: 30_000, pollIntervalMs: 250 }
-    })).digest('hex'),
-    graph: nodes.map((node) => ({ ...node, assignedRole: null })),
-    options: { maxConcurrent: 1, leaseMs: 30_000, pollIntervalMs: 250 },
-    tasks: nodes.map((node) => ({ ...node, status: 'queued', maxAttempts: 1, autoRecover: false }))
+    graphHash: createHash('sha256').update(JSON.stringify({ graph, options: schedulerOptions })).digest('hex'),
+    graph,
+    options: schedulerOptions,
+    tasks: graph.map((node) => ({ ...node, status: 'queued', maxAttempts: 1, autoRecover: false }))
   });
   const first = await store.claimDagRunLease({
     dagRunId: 'dag-multi-scheduler', ownerId: 'scheduler-one', leaseMs: 30_000
