@@ -169,7 +169,7 @@ function makeTaskRecord(task) {
     return { agentId: entry.agentId, taskId: entry.taskId };
   });
   const attempt = task.attempt ?? 1;
-  const maxAttempts = task.maxAttempts ?? 1;
+  const maxAttempts = task.maxAttempts ?? 2;
   if (!Number.isInteger(attempt) || attempt < 1 || attempt > 2 ||
       !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 2 || attempt > maxAttempts) {
     throw new AgentStoreError('INVALID_ATTEMPT', 'Task attempts must be bounded to 1-2');
@@ -180,7 +180,9 @@ function makeTaskRecord(task) {
     status: task.status ?? 'running', toolCalls: 0, startedAt,
     heartbeatAt: task.heartbeatAt ?? startedAt,
     assignedRole: typeof task.assignedRole === 'string' ? task.assignedRole : null,
-    parentTask, dependencies: safeDependencies, attempt, maxAttempts, events: []
+    parentTask, dependencies: safeDependencies, attempt, maxAttempts, events: [],
+    recoveryState: task.recoveryState ?? 'none', retryHistory: [], nextRetryAt: null,
+    failureReason: null, recoveryClaimOwner: null, recoveryClaimExpiresAt: null
   };
 }
 
@@ -463,7 +465,7 @@ export function createSqliteAgentStore(options = {}) {
       const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id = ? AND task_id = ?').get(agentId, taskId);
       if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'Task does not exist');
       const record = parseJson(row.record_json, 'Task record');
-      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt']) {
+      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) {
         if (Object.hasOwn(patch, key)) record[key] = patch[key];
       }
       if (patch.event) {
@@ -534,8 +536,20 @@ export function createSqliteAgentStore(options = {}) {
     for (const [name, value] of Object.entries({ maxPerWorker, maxPerCoordinator, maxGlobal })) if (!Number.isInteger(value) || value < 1 || value > 128) throw new AgentStoreError('INVALID_CAPACITY', name + ' must be from 1 to 128');
     const db = await ready(), now = clock(), expiresAt = now + leaseMs;
     return db.transaction((tx) => {
-      const task = tx.prepare('SELECT status FROM tasks WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
-      if (task && !['running', 'queued', 'stalled', 'interrupted'].includes(task.status)) throw new AgentStoreError('TASK_NOT_CLAIMABLE', 'Task status does not permit a lease');
+      const task = tx.prepare('SELECT status, record_json FROM tasks WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
+      if (task) {
+        if (!['running', 'queued', 'retry_claimed'].includes(task.status)) {
+          const code = ['interrupted', 'stalled'].includes(task.status) ? 'TASK_RECOVERY_REQUIRED' : 'TASK_NOT_CLAIMABLE';
+          throw new AgentStoreError(code, 'Task status does not permit direct execution; use the recovery scheduler');
+        }
+        if (task.status === 'retry_claimed') {
+          const record = parseJson(task.record_json, 'Task record');
+          if (record.recoveryClaimOwner !== input.recoveryOwnerId ||
+              !Number.isFinite(record.recoveryClaimExpiresAt) || record.recoveryClaimExpiresAt <= now) {
+            return { acquired: false, reason: 'recovery-claim-owned' };
+          }
+        }
+      }
       const current = tx.prepare('SELECT * FROM task_leases WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
       if (current && current.expires_at > now) {
         if (current.owner_id === input.ownerId) return { acquired: true, agentId: input.agentId, taskId: input.taskId, ownerId: current.owner_id, leaseId: current.lease_id, fencingToken: current.fencing_token, expiresAt: current.expires_at };
@@ -605,15 +619,162 @@ export function createSqliteAgentStore(options = {}) {
         const record = parseJson(row.record_json, 'Task record');
         if (record.status === 'running') {
           record.status = 'interrupted';
-          record.error = 'Worker lease expired; task is eligible for explicit recovery.';
+          record.recoveryState = 'interrupted';
+          record.failureReason = 'Worker lease expired before the task reached a terminal state.';
+          record.error = record.failureReason;
           record.heartbeatAt = new Date(now).toISOString();
           record.updatedAt = record.heartbeatAt;
-          record.events = [...(record.events ?? []), { type: 'task.lease_expired', at: record.heartbeatAt, fencingToken: lease.fencing_token }].slice(-200);
-          tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?').run(record.status, serialize(record), lease.agent_id, lease.task_id);
+          record.events = [...(record.events ?? []), {
+            type: 'task.lease_expired', at: record.heartbeatAt, fencingToken: lease.fencing_token
+          }].slice(-200);
+          tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+            .run(record.status, serialize(record), lease.agent_id, lease.task_id);
           recovered.push({ agentId: lease.agent_id, taskId: lease.task_id, status: 'interrupted' });
         }
       }
       return recovered;
+    });
+  }
+  async function scheduleRecoverableTasks(options = {}) {
+    const now = options.now ?? clock();
+    const baseDelayMs = options.baseDelayMs ?? 5000;
+    const maxDelayMs = options.maxDelayMs ?? 60_000;
+    if (!Number.isInteger(baseDelayMs) || baseDelayMs < 100 || baseDelayMs > 10 * 60_000 ||
+        !Number.isInteger(maxDelayMs) || maxDelayMs < baseDelayMs || maxDelayMs > 60 * 60_000) {
+      throw new AgentStoreError('INVALID_RECOVERY_POLICY', 'Recovery backoff must be bounded between 100ms and 1 hour');
+    }
+    const db = await ready();
+    return db.transaction((tx) => {
+      const rows = tx.prepare("SELECT agent_id, task_id, record_json FROM tasks WHERE status IN ('interrupted', 'failed') ORDER BY started_at").all();
+      const scheduled = [];
+      for (const row of rows) {
+        const record = parseJson(row.record_json, 'Task record');
+        if (!['interrupted', 'failed'].includes(record.status)) continue;
+        const reason = String(record.error ?? record.failureReason ?? 'Task execution did not complete').slice(0, 1000);
+        const sideEffect = (record.events ?? []).some((event) => event?.type === 'tool.execution_committed');
+        const at = new Date(now).toISOString();
+        if (sideEffect) {
+          record.status = 'manual_review';
+          record.recoveryState = 'manual_review';
+          record.failureReason = reason;
+          record.nextRetryAt = null;
+          record.recoveryClaimOwner = null;
+          record.recoveryClaimExpiresAt = null;
+          record.error = 'Automatic retry blocked: a tool execution may have caused an external side effect. Reconcile before manually continuing.';
+          record.retryHistory = [...(record.retryHistory ?? []), {
+            attempt: record.attempt ?? 1, decision: 'manual_review', reason, decidedAt: at,
+            toolCalls: record.toolCalls ?? 0
+          }].slice(-20);
+          record.events = [...(record.events ?? []), { type: 'task.recovery_manual_review', at, reason }].slice(-200);
+          tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+            .run(record.status, serialize(record), row.agent_id, row.task_id);
+          scheduled.push({ agentId: row.agent_id, taskId: row.task_id, status: 'manual_review' });
+          continue;
+        }
+        const attempt = record.attempt ?? 1;
+        const maxAttempts = record.maxAttempts ?? 1;
+        if (attempt >= maxAttempts) {
+          record.status = 'failed';
+          record.recoveryState = 'exhausted';
+          record.failureReason = reason;
+          record.nextRetryAt = null;
+          record.retryHistory = [...(record.retryHistory ?? []), {
+            attempt, decision: 'exhausted', reason, decidedAt: at, toolCalls: record.toolCalls ?? 0
+          }].slice(-20);
+          record.events = [...(record.events ?? []), { type: 'task.recovery_exhausted', at, attempt, reason }].slice(-200);
+          tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+            .run(record.status, serialize(record), row.agent_id, row.task_id);
+          scheduled.push({ agentId: row.agent_id, taskId: row.task_id, status: 'failed' });
+          continue;
+        }
+        const delayMs = Math.min(maxDelayMs, baseDelayMs * (2 ** Math.max(0, attempt - 1)));
+        const nextRetryAt = now + delayMs;
+        record.status = 'retry_wait';
+        record.recoveryState = 'retry_wait';
+        record.failureReason = reason;
+        record.nextRetryAt = nextRetryAt;
+        record.recoveryClaimOwner = null;
+        record.recoveryClaimExpiresAt = null;
+        record.retryHistory = [...(record.retryHistory ?? []), {
+          attempt, decision: 'retry_scheduled', reason, decidedAt: at, nextRetryAt,
+          delayMs, toolCalls: record.toolCalls ?? 0
+        }].slice(-20);
+        record.events = [...(record.events ?? []), {
+          type: 'task.retry_scheduled', at, attempt, nextAttempt: attempt + 1, nextRetryAt, delayMs
+        }].slice(-200);
+        tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+          .run(record.status, serialize(record), row.agent_id, row.task_id);
+        scheduled.push({ agentId: row.agent_id, taskId: row.task_id, status: 'retry_wait', nextRetryAt });
+      }
+      return scheduled;
+    });
+  }
+  async function claimDueTaskRetries(options = {}) {
+    const ownerId = options.ownerId;
+    if (typeof ownerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(ownerId)) {
+      throw new AgentStoreError('INVALID_OWNER', 'Retry claim owner ID is invalid');
+    }
+    const now = options.now ?? clock();
+    const limit = options.limit ?? 2;
+    const claimMs = options.claimMs ?? 60_000;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20 ||
+        !Number.isInteger(claimMs) || claimMs < 1000 || claimMs > 10 * 60_000) {
+      throw new AgentStoreError('INVALID_RECOVERY_POLICY', 'Retry claim limit or duration is outside the supported bounds');
+    }
+    const db = await ready();
+    return db.transaction((tx) => {
+      const expiredClaims = tx.prepare("SELECT agent_id, task_id, record_json FROM tasks WHERE status='retry_claimed'").all();
+      for (const row of expiredClaims) {
+        const record = parseJson(row.record_json, 'Task record');
+        if ((record.recoveryClaimExpiresAt ?? Infinity) > now) continue;
+        record.status = 'retry_wait';
+        record.recoveryState = 'retry_wait';
+        record.recoveryClaimOwner = null;
+        record.recoveryClaimExpiresAt = null;
+        record.events = [...(record.events ?? []), {
+          type: 'task.retry_claim_expired', at: new Date(now).toISOString()
+        }].slice(-200);
+        tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+          .run(record.status, serialize(record), row.agent_id, row.task_id);
+      }
+      const candidates = tx.prepare("SELECT agent_id, task_id, record_json FROM tasks WHERE status='retry_wait' ORDER BY started_at").all();
+      const claimed = [];
+      for (const row of candidates) {
+        if (claimed.length >= limit) break;
+        const record = parseJson(row.record_json, 'Task record');
+        if (!Number.isFinite(record.nextRetryAt) || record.nextRetryAt > now) continue;
+        record.status = 'retry_claimed';
+        record.recoveryState = 'retry_claimed';
+        record.recoveryClaimOwner = ownerId;
+        record.recoveryClaimExpiresAt = now + claimMs;
+        record.events = [...(record.events ?? []), {
+          type: 'task.retry_claimed', at: new Date(now).toISOString(), ownerId
+        }].slice(-200);
+        tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+          .run(record.status, serialize(record), row.agent_id, row.task_id);
+        claimed.push(record);
+      }
+      return claimed;
+    });
+  }
+  async function releaseTaskRetryClaim(agentId, taskId, ownerId, reason = 'Retry worker could not start') {
+    assertId(agentId, AGENT_ID, 'agent ID'); assertId(taskId, TASK_ID, 'task ID');
+    const db = await ready(), now = clock(), at = new Date(now).toISOString();
+    return db.transaction((tx) => {
+      const row = tx.prepare("SELECT record_json FROM tasks WHERE agent_id=? AND task_id=? AND status='retry_claimed'")
+        .get(agentId, taskId);
+      if (!row) return false;
+      const record = parseJson(row.record_json, 'Task record');
+      if (record.recoveryClaimOwner !== ownerId || record.recoveryClaimExpiresAt <= now) return false;
+      record.status = 'retry_wait';
+      record.recoveryState = 'retry_wait';
+      record.recoveryClaimOwner = null;
+      record.recoveryClaimExpiresAt = null;
+      record.failureReason = String(reason).slice(0, 1000);
+      record.events = [...(record.events ?? []), { type: 'task.retry_claim_released', at, reason: record.failureReason }].slice(-200);
+      tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+        .run(record.status, serialize(record), agentId, taskId);
+      return true;
     });
   }
   async function sendAgentMessage(message) {
@@ -720,7 +881,7 @@ export function createSqliteAgentStore(options = {}) {
     root, initialize, close, saveAgentConfig, getAgentConfig, listAgents,
     saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig,
     loadHistory, appendHistory, appendHistoryWithFence, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks,
-    requestTaskCancellation, claimTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases,
+    requestTaskCancellation, claimTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases, scheduleRecoverableTasks, claimDueTaskRetries, releaseTaskRetryClaim,
     sendAgentMessage, receiveAgentMessages, claimAgentMessages, renewAgentMessageClaim, releaseAgentMessageClaim, acknowledgeAgentMessage, listRunnableTasks
   };
 }
