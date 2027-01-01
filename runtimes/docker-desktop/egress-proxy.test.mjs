@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import {
   authorizeDestination, createEgressProxyServer, hostnameAllowed, isPublicAddress, normalizeEgressPolicy
 } from './grokbot-egress-proxy.mjs';
@@ -110,6 +111,18 @@ test('proxy exposes a loopback health endpoint without granting destination acce
   const response = await fetch('http://127.0.0.1:' + address.port + '/health');
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, service: 'grokbot-egress-proxy' });
-  const denied = await fetch('http://127.0.0.1:' + address.port + '/?x=1');
-  assert.equal(denied.status, 403);
+  const deniedStatus = await new Promise((resolve, reject) => {
+    const request = http.request({
+      host: '127.0.0.1',
+      port: address.port,
+      method: 'GET',
+      path: 'http://example.com/'
+    }, (denied) => {
+      denied.resume();
+      resolve(denied.statusCode);
+    });
+    request.once('error', reject);
+    request.end();
+  });
+  assert.equal(deniedStatus, 403);
 });
