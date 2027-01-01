@@ -411,12 +411,22 @@ export async function createDesktopManager(options = {}) {
     let logs = '';
     try {
       const result = await docker(['container', 'logs', '--tail', '40', record.egressProxy], 5000);
-      logs = String(result.stdout ?? result.stderr ?? '').slice(-2500);
+      logs = [result.stdout, result.stderr].filter((value) => typeof value === 'string' && value.length)
+        .join('\n').slice(-2500);
     } catch (error) {
       logs = 'container logs unavailable: ' + String(error?.message ?? error).slice(0, 300);
     }
+    let state = '';
+    try {
+      const result = await docker(['container', 'inspect', '--format',
+        '{{.State.Status}}|{{.State.ExitCode}}|{{.State.Error}}|{{.RestartCount}}', record.egressProxy], 5000);
+      state = result.stdout.trim();
+    } catch (error) {
+      state = 'container inspect unavailable: ' + String(error?.message ?? error).slice(0, 300);
+    }
     throw new Error('Egress proxy did not become healthy after 15 bounded probes: ' +
-      String(lastError?.message ?? lastError).slice(0, 500) + (logs ? '; recent logs: ' + logs : ''));
+      String(lastError?.message ?? lastError).slice(0, 500) +
+      (state ? '; state=' + state : '') + (logs ? '; recent logs: ' + logs : ''));
   }
 
   async function createEgressProxy(record) {

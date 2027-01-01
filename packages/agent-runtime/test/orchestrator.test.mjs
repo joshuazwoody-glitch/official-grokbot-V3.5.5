@@ -233,20 +233,30 @@ test('delegation cancellation is scoped to the owning coordinator', async (t) =>
 test('async manual delegation returns a durable parent ID immediately and can be cancelled before the child completes', async (t) => {
   let notifyStarted;
   const startedPromise = new Promise((resolve) => { notifyStarted = resolve; });
-  const { adapter, store } = await setup(t, (request) => new Promise(async (resolve) => {
+  const { adapter, store } = await setup(t, async (request) => {
     await store.createTask({
       agentId: request.agentId, taskId: request.taskId, input: request.input,
       parentTask: request.parentTask, assignedRole: request.assignedRole,
       dependencies: request.dependencies, attempt: request.attempt, maxAttempts: request.maxAttempts
     });
-    notifyStarted(request.taskId);
-    request.signal.addEventListener('abort', async () => {
+    let resolveTurn;
+    const pendingTurn = new Promise((resolve) => { resolveTurn = resolve; });
+    let cancelling = false;
+    const onAbort = async () => {
+      if (cancelling) return;
+      cancelling = true;
       await store.updateTask(request.agentId, request.taskId, {
         status: 'cancelled', toolCalls: 0, finishedAt: new Date().toISOString()
       });
-      resolve({ ok: false, status: 'cancelled', toolCalls: 0 });
-    }, { once: true });
-  }));
+      resolveTurn({ ok: false, status: 'cancelled', toolCalls: 0 });
+    };
+    if (request.signal.aborted) void onAbort();
+    else request.signal.addEventListener('abort', onAbort, { once: true });
+    // Notify only after the child is ready to receive cancellation, so a
+    // fast parent cancel cannot race signal-listener registration on Windows.
+    notifyStarted(request.taskId);
+    return pendingTurn;
+  });
   const started = await adapter.startDelegationFromUser('quinn', {
     role: 'developer', targetAgentId: 'developer-a', task: 'Long-running specialist task'
   });
@@ -262,7 +272,7 @@ test('async manual delegation returns a durable parent ID immediately and can be
   let parent;
   // Windows filesystem-backed task updates can take longer under the full
   // CI matrix; poll for a bounded five seconds rather than failing at 500ms.
-  for (let attempt = 0; attempt < 500; attempt++) {
+  for (let attempt = 0; attempt < 1000; attempt++) {
     parent = await store.getTask('quinn', parentTaskId);
     if (parent.status !== 'running') break;
     await new Promise((resolve) => setTimeout(resolve, 10));
