@@ -227,3 +227,41 @@ Current branch HEAD: `c4dd26f0e2735baef7f069e802a48505ef822ddb`.
 | Egress destination-pinning proxy/firewall for shell and browser | NOT IMPLEMENTED |
 | Hardened microVM isolation for hostile workloads | NOT IMPLEMENTED; Docker shares the host kernel and Chromium uses no-sandbox |
 | Power-loss fault injection and exactly-once external side-effect reconciliation | NOT RUN / not guaranteed by the local task store |
+
+
+## Docker named-volume backup/restore and archive security — 2027-01-01
+
+Implementation accepted on commit `99c1e81819cae2e0d2104aa7148b0363f3062ae9`.
+
+[GitHub Actions run 53186331976](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53186331976) — **SUCCESS**, all five jobs completed successfully.
+
+- Linux `desktop-manager-tests`: PASS, including all volume manager tests, Docker desktop image build, live noVNC/Playwright desktop smoke, real two-container isolation/recovery, and real Docker volume backup/archive security acceptance.
+- Windows `windows-runtime-tests`: PASS, including PowerShell validation and desktop/tool/agent/system/runtime-host/MCP suites.
+- Exact Node.js 22.22.3 minimum-runtime jobs: PASS on Ubuntu and Windows.
+- Dependency vulnerability audit: PASS.
+- Real Docker multi-container acceptance: PASS. Individual and complete snapshots, volume deletion followed by individual restore, complete restore into a second clean manager, container/network/volume mapping, workspace contents, UID/GID/mode/size, and persistent-home recovery were verified.
+- Restore rollback: PASS. A simulated interrupted multi-agent restore removes only resources created by that attempt; existing managers/desktops are left unchanged.
+- Archive security: PASS. SHA-256 tampering, manifest path traversal, symlink/hard-link sources, hard-link restore archive, tar traversal/symlink/hard-link entries and empty-target preservation are tested. Exact ephemeral Chromium and GnuPG runtime entries are skipped; unknown sockets remain rejected.
+- Live noVNC/Playwright: PASS. Real Chromium connected through loopback CDP, filled/clicked/verified DOM, scrolled and captured a PNG; noVNC and X11 stack passed.
+
+### Docker volume helper invocation regression
+
+The earlier export failure was traced to ambiguous Docker helper command construction. The command builder now validates image references and manager-generated volume names independently and emits explicit arguments in the order `docker run [options] --volume NAME:/source:ro --entrypoint PATH IMAGE backup` (or `NAME:/target` and `restore`). The regression test checks image, operation, mount and entrypoint positions. Docker failures include a sanitized, explicit argument vector. The next real failure was caused by transient Chromium/GnuPG runtime entries in a stopped home volume; only exact known lock/socket paths are omitted, never followed or restored. The real Docker security test confirms all other unknown links/sockets/special files remain fatal.
+
+## NVIDIA NOCA compatibility investigation — 2027-01-01
+
+The source-level evaluation is pinned to [NVIDIA/NOCA commit 3e901c089916543881f0ca2b10014e2e4ef0be1e](https://github.com/NVIDIA/NOCA/commit/3e901c089916543881f0ca2b10014e2e4ef0be1e).
+
+- Finding: the NOCA task runtime owns its own planner, executor, assessor, SQLite task store, requests/approvals, recovery and provider router. Wrapping `noca task start` would not preserve GrokBot task leases/fencing or provider/approval ownership.
+- Finding: NOCA's Computer, Browser and Terminal controllers can run independently of the NOCA CLI/agent/OpenShell/model. However Browser session and Terminal shell/operation state is service-wide; bearer tokens alone do not create per-agent isolation.
+- Decision: no autonomous NOCA runtime adapter. A controller-only adapter is a conditional future option requiring a separate target/controller bundle per GrokBot agent and host-owned credentials. No adapter or feature flag is shipped.
+- License review: NVIDIA-authored NOCA source declares Apache-2.0 and supplies scoped agent/controller notices; third-party dependency notices remain separate. No NOCA source was copied.
+- Windows: NOCA's documented operator path is WSL2 with systemd and a Linux Docker engine Unix socket; its Windows target controllers require a logged-in interactive desktop. This does not imply native Windows CLI support or make NOCA part of the GrokBot Windows installer.
+
+## Acceptance boundaries still open
+
+- Physical Windows 11/Docker Desktop host acceptance has NOT been run.
+- Full model-driven Quinn/coordinator-to-specialist Docker workflow with independent processes, a worker crash, durable messaging, artifact sharing, dependency resume, reconciliation and final assembly remains unaccepted.
+- Enforceable outbound egress policy, DNS rebinding-resistant network enforcement, per-viewer noVNC authentication and Chromium sandbox hardening remain open.
+- Power-loss fault injection and end-to-end rollback of arbitrary external effects are not proven.
+- Real live cloud-provider credentials/models and complete dashboard user-flow E2E remain untested.

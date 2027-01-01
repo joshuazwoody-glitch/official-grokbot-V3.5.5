@@ -11,18 +11,18 @@
 | 6 — Provider routing | Ten provider IDs, OpenAI-compatible and Anthropic protocols, model metadata, selection, health, streaming, usage and fallback | Automated provider/router and host tests pass in the latest full CI | Validate real credentials/model availability separately; add further providers only with tested adapters |
 | 7 — Dashboard | Same-origin UI for agents, viewer, chat, workspaces, tasks, providers, tools, MCP, approvals and diagnostics | Authenticated host routes and live Chromium Playwright CDP smoke are CI-tested | Full dashboard user-flow browser E2E and live Windows viewer/takeover validation |
 | 8 — Memory and marketplace | Provenance-aware memory, artifacts, skills and extension review | Not implemented as a complete subsystem | Build after durable persistence and authorization foundations |
-| 9 — Security/reliability | Threat review, input tests, dependency checks, backups and operational recovery | Symlink/hard-link, MCP cwd, persisted Docker identity and message authorization fixes; offline verified backup/restore; npm audit and two-container isolation CI pass | Egress controls, disk quotas, retention, Docker home-volume backup, stronger isolation and Windows-host acceptance |
+| 9 — Security/reliability | Threat review, input tests, dependency checks, backups and operational recovery | Symlink/hard-link, MCP cwd, persisted Docker identity and message authorization fixes; offline data backup plus verified Docker home-volume backup/restore; npm audit and real Docker isolation/backup acceptance pass | Enforceable network egress, disk quotas, retention, stronger isolation and Windows-host acceptance |
 | 10 — Windows packaging | One-click install/start/stop, status, update and diagnostics | Launchers and PowerShell checks pass Windows CI | Run clean install, live Docker, desktop viewer, recovery and update tests on the target Windows 11 host |
 
 ## Verified checkpoint — 2027-01-01
 
 Branch: `phase-0-docs-desktop-poc`
 
-Current implementation HEAD at documentation update: `c4dd26f0e2735baef7f069e802a48505ef822ddb`.
+Current accepted implementation HEAD: `99c1e81819cae2e0d2104aa7148b0363f3062ae9`.
 
-Latest completed full CI: [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) — **SUCCESS** on commit `c4dd26f0e2735baef7f069e802a48505ef822ddb`. Linux/Windows software suites, exact Node.js 22.22.3 jobs on both platforms, dependency audit (zero vulnerabilities), Docker image build, live noVNC smoke, and real two-container isolation/recovery all passed. The MCP supervisor suite includes a real child-process test proving environment/secret allowlisting.
+Latest completed full CI: [53186331976](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53186331976) — **SUCCESS** on commit `99c1e81819cae2e0d2104aa7148b0363f3062ae9`. All five jobs passed. Linux/Windows software suites, exact Node.js 22.22.3 jobs on both platforms, dependency audit, Docker image build, live noVNC/Playwright smoke, real two-container isolation/recovery, and real named-volume archive/backup/restore acceptance passed.
 
-This is GitHub-hosted CI evidence. It does not prove operation on the user's physical Windows 11/Docker Desktop host, real cloud-provider credentials, Docker named-volume backup/restore, or a complete coordinator-led task executed by independent model-driven agents inside containers.
+The Docker acceptance covers individual and complete volume snapshots, delete-and-restore of an individual agent, full restore into a second clean manager, restored data and UID/GID/mode/size checks, archive tampering/path/link defenses and interrupted restore rollback. This is GitHub-hosted CI evidence. It does not prove operation on the user's physical Windows 11/Docker Desktop host, live cloud-provider credentials, or a complete model-driven coordinator/specialist workflow.
 
 ## Stage 3 — durable orchestration integration
 
@@ -92,3 +92,8 @@ PR #1 remains open, draft and unmerged.
 - Backup and restore destination containment is based on resolved physical parent directories, including symlinked ancestors and new nested parent directories.
 - Tests cover hard-link escape attempts, modified permissions, symlinked-parent containment, and nested backup/restore destinations.
 - Current full CI [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) passed on Linux/Windows and includes live Docker/noVNC/two-container smoke and a real MCP child environment-isolation test.
+
+
+## NVIDIA NOCA compatibility decision — 2027-01-01
+
+Source review pinned to NVIDIA/NOCA `main` commit `3e901c089916543881f0ca2b10014e2e4ef0be1e` is recorded in [NOCA_BACKEND_EVALUATION.md](decisions/NOCA_BACKEND_EVALUATION.md). Do not ship an adapter for the autonomous NOCA task runtime: it would create a second task owner, state store, provider router and approval workflow. A controller-only backend remains a conditional future option, but only with an isolated target/controller process bundle per GrokBot agent. No adapter or feature flag is implemented. GrokBot's Docker backend remains independent.

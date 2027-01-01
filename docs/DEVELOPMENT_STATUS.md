@@ -7,13 +7,13 @@ Last updated: 2027-01-01.
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
 - Current branch HEAD at documentation update: `c4dd26f0e2735baef7f069e802a48505ef822ddb`
-- Latest completed full CI: [53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722) — SUCCESS on Linux and Windows, exact Node.js 22.22.3 on both, Docker image build, live noVNC/Playwright CDP smoke, real two-container isolation/recovery and dependency audit (zero vulnerabilities at moderate threshold).
+- Latest completed full CI: [53186331976](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53186331976) — SUCCESS on Linux and Windows, exact Node.js 22.22.3 on both, Docker image build, live noVNC/Playwright CDP smoke, real two-container isolation/recovery and dependency audit (zero vulnerabilities at moderate threshold).
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
 
 ## Current verification checkpoint — 2027-01-01
 
-- Branch HEAD: `c4dd26f0e2735baef7f069e802a48505ef822ddb`.
-- Full workflow [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427): SUCCESS.
+- Branch HEAD: `99c1e81819cae2e0d2104aa7148b0363f3062ae9`.
+- Full workflow [53186331976](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53186331976): SUCCESS.
 - Linux and Windows software suites: PASS.
 - Exact Node.js 22.22.3 unit/system jobs on Ubuntu and Windows: PASS.
 - Dependency audit: `npm audit --audit-level=moderate` returned `found 0 vulnerabilities`.
@@ -84,10 +84,10 @@ This is automated GitHub-hosted CI evidence. It is not proof of operation on the
 - A complete model-driven coordinator/specialist acceptance across independent containers remains outstanding.
 
 ### Security and host acceptance
-- Remaining: disk quotas, egress proxy/destination pinning, CDP/noVNC viewer authentication, retention controls and stronger isolation before hostile/shared-host use.
+- Remaining: disk quotas, enforceable egress proxy/destination pinning, CDP/noVNC viewer authentication, retention controls and stronger isolation before hostile/shared-host use.
 - Two-container isolation/recovery and browser automation smoke pass Linux CI; full dashboard user-flow browser E2E remains outstanding.
 - Actual Windows 11/Docker Desktop clean install/start/stop/update, interactive viewer/takeover, port-conflict handling and recovery have NOT been run on the user's host. GitHub Windows CI is not host acceptance.
-- Docker named home volumes and environment/external secrets are not covered by the filesystem backup module and need separately verified backup procedures.
+- Docker named home volumes have a separate manager-owned backup/restore API with archive verification and real Docker acceptance. Environment-only keys and external secret stores remain outside both backup paths.
 
 ## Verification discipline
 
@@ -100,3 +100,18 @@ Message delivery is at-least-once, not mathematically exactly-once across arbitr
 Expired worker leases are reconciled automatically. Tasks with no recorded tool-execution boundary may enter bounded exponential backoff under atomic retry claims; tasks with uncertain external side effects enter manual review. Arbitrary third-party side effects cannot be made exactly-once by the task database alone.
 
 DAG definitions, options, progress and scheduler leases persist in SQLite. Startup and periodic recovery sweeps resume unfinished runs, and fencing prevents stale schedulers from committing newer progress.
+
+## Docker named-volume backup acceptance — 2027-01-01
+
+- Implementation is in the desktop manager and built-in volume helper. Authenticated endpoints list backup sets, snapshot one agent or all registered agents, and restore one or all agents into new volumes/networks/containers.
+- The manager quiesces selected desktops for consistent backup, uses a short-lived isolated helper, hashes each archive and publishes an atomic verified backup set. Restore checks manifest compatibility and SHA-256 before any resource creation; it never overwrites an existing registered desktop.
+- Real Docker tests pass for an individual snapshot, full-set snapshot, deleting/restoring one desktop, full restore into a second clean manager, content and UID/GID/mode/size checks, and rollback after simulated interruption.
+- Archive hardening rejects traversal, arbitrary symlinks, hard links, unrecognized sockets/special files, duplicate paths and tampering. Three named Chromium singleton symlinks and exact GnuPG/dirmngr socket paths are treated as ephemeral runtime metadata and are never followed or recreated.
+- [Workflow 53186331976](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53186331976) passed all five jobs, including Docker build, noVNC, multi-container smoke, volume archive security, Windows suites, exact Node.js 22.22.3 matrix and dependency audit.
+
+## NOCA compatibility assessment
+
+- Source commit reviewed: NVIDIA/NOCA `3e901c089916543881f0ca2b10014e2e4ef0be1e`.
+- Decision: do not embed NOCA's autonomous agent/task harness as a GrokBot backend; it would own a separate SQLite task lifecycle, planner/executors/assessor, provider router and approvals.
+- A future controller-only backend is possible only with separate isolated Computer/Browser/Terminal services and target per GrokBot agent. Shared NOCA Browser/Terminal service instances are not multi-agent isolated by bearer token.
+- No NOCA adapter or feature flag is implemented. GrokBot's Docker backend remains the standard independent backend. See [NOCA backend evaluation](decisions/NOCA_BACKEND_EVALUATION.md).

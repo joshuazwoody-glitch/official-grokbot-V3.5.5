@@ -126,6 +126,18 @@ An initial POSIX-style directory-handle implementation failed on Windows CI and 
 - Docker containers share the host kernel. The POC is trusted-local, not a microVM or hardened hostile-code/public multi-tenant boundary.
 - Chromium currently uses `--no-sandbox`. CDP and noVNC are host-loopback published but have no separate per-viewer authentication proxy.
 - Browser and terminal egress is not enforced by a destination-pinning proxy/firewall. DNS validation does not eliminate rebinding or TOCTOU risks.
-- Filesystem backup does not include Docker named home volumes, environment-only provider keys or external secret stores.
+- The offline filesystem backup does not include Docker named home volumes, environment-only provider keys or external secret stores. Named home volumes now have a separate authenticated manager API with verified archive/restore; external secrets remain separately managed.
 - The two-container smoke proves workspace isolation and container recovery; it is not a complete model-driven coordinator/specialist scenario.
 - Actual Windows 11/Docker Desktop host acceptance, full dashboard browser E2E, live provider credentials and external-side-effect exactly-once recovery remain untested.
+
+
+## Docker named-volume backup security — accepted in CI 2027-01-01
+
+- Manager backup stops every selected desktop before exporting its home volume; it resumes only the desktops that were running before the operation. The backup is an offline quiescent snapshot, not a live block-level snapshot.
+- A manager-owned one-shot helper runs with `--network=none`, a read-only root, bounded CPU/memory/PIDs and a read-only source volume mount. Restore runs only against a newly-created empty manager volume. No agent container receives Docker-socket access.
+- Archives use a SHA-256 manifest and bounded streaming. Source traversal, unexpected symlinks, hard links, unknown sockets/special files and unstable file identities are rejected. Restore rejects traversal, absolute paths, duplicate paths, links and special archive entries and uses exclusive no-follow writes.
+- Only exact transient Chromium singleton lock symlinks and known GnuPG/dirmngr agent socket paths are omitted; they are never followed or restored. All other source symlinks/sockets/special files remain fatal. CI tests the exceptions and the default-deny behavior with real Docker volumes.
+- Real Docker acceptance verifies individual and full-set snapshot, deleting and restoring one agent, restoring the complete set into a second clean manager, workspace data and UID/GID/mode/size preservation, SHA-256 integrity, and rollback after interrupted multi-agent restoration.
+- Full workflow [53186331976](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53186331976) passed all five jobs, including Docker build, noVNC, two-container isolation/recovery, named-volume backup/archive security, Windows runtime, exact Node.js 22.22.3 on both OSes, and dependency audit.
+
+The Docker daemon remains a trusted host boundary. This does not turn ordinary Docker containers into hostile-code or shared-kernel isolation.
