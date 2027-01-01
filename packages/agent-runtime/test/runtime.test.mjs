@@ -240,3 +240,39 @@ test('SQLite-backed runtime claims a durable lease before executing and rejects 
   const task = await firstStore.getTask('agent-shared', 'task-shared');
   assert.equal(task.status, 'completed');
 });
+
+
+test('a cancellation written by an independent SQLite store aborts the active runtime worker', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-runtime-cross-process-cancel-'));
+  const workerStore = createSqliteAgentStore({ dataDir: dir });
+  const controlStore = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => {
+    await workerStore.close();
+    await controlStore.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  let notifyStarted;
+  const started = new Promise((resolve) => { notifyStarted = resolve; });
+  let notifyAborted;
+  const aborted = new Promise((resolve) => { notifyAborted = resolve; });
+  const runtime = createAgentRuntime({
+    registry: createToolRegistry(), store: workerStore,
+    taskLeaseMs: 1000, taskHeartbeatIntervalMs: 10,
+    model: {
+      respond: async ({ signal }) => new Promise((resolve, reject) => {
+        notifyStarted();
+        signal.addEventListener('abort', () => {
+          notifyAborted();
+          reject(signal.reason ?? new Error('cancelled'));
+        }, { once: true });
+      })
+    }
+  });
+  const pending = runtime.runTurn({ agentId: 'agent-cancel', taskId: 'task-cancel', input: 'Wait for cancellation.' });
+  await started;
+  assert.equal(await controlStore.requestTaskCancellation('agent-cancel', 'task-cancel', 'cancelled by controller process'), true);
+  await aborted;
+  await assert.rejects(pending);
+  const task = await workerStore.getTask('agent-cancel', 'task-cancel');
+  assert.equal(task.status, 'cancelled');
+});
