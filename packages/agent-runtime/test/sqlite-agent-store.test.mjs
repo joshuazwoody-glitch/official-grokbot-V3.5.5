@@ -416,3 +416,62 @@ test('separate processes cannot claim and execute the same task simultaneously',
   assert.equal(results.filter((item) => item.acquired).length, 1);
   assert.equal(results.filter((item) => item.reason === 'leased').length, 1);
 });
+
+
+test('worker process exit leaves a recoverable lease that a restarted process can reclaim', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-worker-crash-recovery-'));
+  let now = 300_000;
+  const store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'crash-worker', taskId: 'crash-task', input: 'recover me', status: 'running' });
+  const moduleUrl = new URL('../src/sqlite-agent-store.mjs', import.meta.url).href;
+  const childScript = `
+    import { createSqliteAgentStore } from ${JSON.stringify(moduleUrl)};
+    const [dataDir, ownerId, clockValue] = process.argv.slice(1);
+    const childStore = createSqliteAgentStore({ dataDir, clock: () => Number(clockValue), busyTimeoutMs: 10000 });
+    const lease = await childStore.claimTaskLease({
+      agentId: 'crash-worker', taskId: 'crash-task', ownerId, leaseMs: 1000
+    });
+    await new Promise((resolve) => process.stdout.write(JSON.stringify(lease), resolve));
+    process.exit(0); // simulate worker death without releasing its lease
+  `;
+  const crashedLease = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', childScript, dir, 'crashed-process', String(now)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (chunk) => stdout += chunk);
+    child.stderr.on('data', (chunk) => stderr += chunk);
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr + stdout)));
+  });
+  assert.equal(crashedLease.acquired, true);
+  now = crashedLease.expiresAt;
+  assert.deepEqual(await store.recoverExpiredTaskLeases(), [
+    { agentId: 'crash-worker', taskId: 'crash-task', status: 'interrupted' }
+  ]);
+  const restartedLease = await store.claimTaskLease({
+    agentId: 'crash-worker', taskId: 'crash-task', ownerId: 'restarted-process', leaseMs: 5000
+  });
+  assert.equal(restartedLease.acquired, true);
+  assert.equal(restartedLease.fencingToken, crashedLease.fencingToken + 1);
+});
+
+test('unacknowledged message claims survive store restart and are reassigned after expiry', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-message-restart-'));
+  let now = 400_000;
+  let store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.sendAgentMessage({
+    messageId: 'restart-message', senderAgentId: 'sender', recipientAgentId: 'receiver',
+    payload: { kind: 'recoverable' }
+  });
+  const first = await store.claimAgentMessages('receiver', 'old-process', { leaseMs: 1000 });
+  assert.equal(first.length, 1);
+  await store.close();
+  now = first[0].expiresAt;
+  store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  const reassigned = await store.claimAgentMessages('receiver', 'new-process', { leaseMs: 5000 });
+  assert.equal(reassigned.length, 1);
+  assert.equal(reassigned[0].messageId, 'restart-message');
+  assert.equal(await store.acknowledgeAgentMessage('receiver', 'restart-message', 'new-process'), true);
+  assert.deepEqual(await store.receiveAgentMessages('receiver'), []);
+});
