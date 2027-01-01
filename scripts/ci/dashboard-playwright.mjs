@@ -137,6 +137,7 @@ try {
   await page.locator('[data-view="workspace"]').click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);
+  assert.equal(await page.locator('#global-agent-select').isVisible(), true, 'agent selector must remain available on mobile');
   const mobileLayout = await page.evaluate(() => ({
     width: document.documentElement.clientWidth,
     scrollWidth: document.documentElement.scrollWidth
