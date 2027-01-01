@@ -15,6 +15,7 @@ import { createResponsesApiModel } from './responses-model.mjs';
 import { createProviderManagerModel } from './provider-manager.mjs';
 import { createApprovalBroker } from './approval-broker.mjs';
 import { createAgentOrchestrator } from './orchestrator.mjs';
+import { createDagScheduler } from './dag-scheduler.mjs';
 import { getAgentRole, resolveRoleCapabilities, assertRoleToolAllowed, AGENT_ROLES } from './agent-roles.mjs';
 
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -163,6 +164,11 @@ export function createGrokBotSystem(options = {}) {
 
   const orchestratorAdapter = createAgentOrchestrator({
     registry,
+    store: agentStore,
+    getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
+    runTurn: (request) => runTurn(request)
+  });
+  const dagScheduler = createDagScheduler({
     store: agentStore,
     getAgentConfig: (agentId) => agentStore.getAgentConfig(agentId),
     runTurn: (request) => runTurn(request)
@@ -506,6 +512,7 @@ export function createGrokBotSystem(options = {}) {
       orchestratorAdapter.delegateFromUser(coordinatorAgentId, input, delegateOptions),
     startDelegationTask: (coordinatorAgentId, input, delegateOptions) =>
       orchestratorAdapter.startDelegationFromUser(coordinatorAgentId, input, delegateOptions),
+    scheduleDag: (nodes, scheduleOptions) => dagScheduler.schedule(nodes, scheduleOptions),
     cancelDelegation: (coordinatorAgentId, workerTaskId) =>
       orchestratorAdapter.cancel(coordinatorAgentId, workerTaskId),
     cancelTask: async (agentId, taskId, reason) => {
