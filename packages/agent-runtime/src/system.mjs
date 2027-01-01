@@ -568,8 +568,12 @@ export function createGrokBotSystem(options = {}) {
       if (typeof agentStore.requestTaskCancellation !== 'function') throw new Error('Durable cross-process cancellation requires the SQLite agent store');
       return agentStore.requestTaskCancellation(agentId, taskId, reason);
     },
-    sendAgentMessage: (message) => {
+    sendAgentMessage: async (message) => {
       if (typeof agentStore.sendAgentMessage !== 'function') throw new Error('Durable messaging requires the SQLite agent store');
+      assertAgentId(message?.senderAgentId);
+      assertAgentId(message?.recipientAgentId);
+      if (!await agentStore.getAgentConfig(message.senderAgentId)) throw new Error('Message sender must be a registered agent');
+      if (!await agentStore.getAgentConfig(message.recipientAgentId)) throw new Error('Message recipient must be a registered agent');
       return agentStore.sendAgentMessage(message);
     },
     receiveAgentMessages: (agentId, messageOptions) => {

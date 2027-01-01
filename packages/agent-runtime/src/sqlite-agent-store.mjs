@@ -909,13 +909,31 @@ export function createSqliteAgentStore(options = {}) {
     });
   }
   async function sendAgentMessage(message) {
-    if (!message || typeof message !== 'object' || typeof message.messageId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(message.messageId)) throw new AgentStoreError('INVALID_MESSAGE', 'Message requires a valid id');
-    assertId(message.senderAgentId, AGENT_ID, 'sender agent ID'); assertId(message.recipientAgentId, AGENT_ID, 'recipient agent ID');
-    const payload = serialize(message.payload ?? null), db = await ready(), now = clock();
+    if (!message || typeof message !== 'object' || typeof message.messageId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(message.messageId)) {
+      throw new AgentStoreError('INVALID_MESSAGE', 'Message requires a valid id');
+    }
+    assertId(message.senderAgentId, AGENT_ID, 'sender agent ID');
+    assertId(message.recipientAgentId, AGENT_ID, 'recipient agent ID');
+    if (message.taskId !== undefined && message.taskId !== null) assertId(message.taskId, TASK_ID, 'message task ID');
+    const payload = serialize(redactSecrets(message.payload ?? null)), db = await ready(), now = clock();
     return db.transaction((tx) => {
-      const previous = tx.prepare('SELECT sender_agent_id, recipient_agent_id, payload_json FROM agent_messages WHERE message_id=?').get(message.messageId);
+      const sender = tx.prepare('SELECT 1 AS registered FROM agent_configs WHERE agent_id=?').get(message.senderAgentId);
+      const recipient = tx.prepare('SELECT 1 AS registered FROM agent_configs WHERE agent_id=?').get(message.recipientAgentId);
+      if (!sender) throw new AgentStoreError('MESSAGE_SENDER_UNREGISTERED', 'Message sender is not a registered agent');
+      if (!recipient) throw new AgentStoreError('MESSAGE_RECIPIENT_UNREGISTERED', 'Message recipient is not a registered agent');
+      if (message.taskId) {
+        const ownsTask = tx.prepare('SELECT 1 AS owned FROM tasks WHERE agent_id=? AND task_id=?')
+          .get(message.senderAgentId, message.taskId);
+        if (!ownsTask) throw new AgentStoreError('MESSAGE_TASK_FORBIDDEN', 'A message may reference only a task owned by its sender');
+      }
+      const previous = tx.prepare('SELECT sender_agent_id, recipient_agent_id, task_id, payload_json FROM agent_messages WHERE message_id=?')
+        .get(message.messageId);
       if (previous) {
-        if (previous.sender_agent_id !== message.senderAgentId || previous.recipient_agent_id !== message.recipientAgentId || previous.payload_json !== payload) throw new AgentStoreError('MESSAGE_ID_CONFLICT', 'Message ID was reused with different content');
+        if (previous.sender_agent_id !== message.senderAgentId ||
+            previous.recipient_agent_id !== message.recipientAgentId ||
+            previous.task_id !== (message.taskId ?? null) || previous.payload_json !== payload) {
+          throw new AgentStoreError('MESSAGE_ID_CONFLICT', 'Message ID was reused with different content');
+        }
         return { accepted: true, duplicate: true };
       }
       tx.prepare('INSERT INTO agent_messages(message_id,sender_agent_id,recipient_agent_id,task_id,payload_json,created_at) VALUES(?,?,?,?,?,?)')
@@ -928,6 +946,9 @@ export function createSqliteAgentStore(options = {}) {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new AgentStoreError('INVALID_LIMIT', 'Message limit must be from 1 to 200');
     const db = await ready();
+    if (!db.prepare('SELECT 1 AS registered FROM agent_configs WHERE agent_id=?').get(agentId)) {
+      throw new AgentStoreError('MESSAGE_RECIPIENT_UNREGISTERED', 'Message recipient is not a registered agent');
+    }
     return db.prepare('SELECT message_id AS messageId, sender_agent_id AS senderAgentId, recipient_agent_id AS recipientAgentId, task_id AS taskId, payload_json AS payloadJson, created_at AS createdAt FROM agent_messages WHERE recipient_agent_id=? AND delivered_at IS NULL ORDER BY created_at, message_id LIMIT ?')
       .all(agentId, limit).map((row) => ({ ...row, payload: parseJson(row.payloadJson, 'Agent message'), payloadJson: undefined }));
   }
@@ -939,6 +960,9 @@ export function createSqliteAgentStore(options = {}) {
     if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) throw new AgentStoreError('INVALID_LEASE', 'Message claim duration must be 1 second to 10 minutes');
     const db = await ready(), now = clock(), expiresAt = now + leaseMs;
     return db.transaction((tx) => {
+      if (!tx.prepare('SELECT 1 AS registered FROM agent_configs WHERE agent_id=?').get(agentId)) {
+        throw new AgentStoreError('MESSAGE_RECIPIENT_UNREGISTERED', 'Message recipient is not a registered agent');
+      }
       const candidates = tx.prepare(`SELECT m.message_id, m.sender_agent_id, m.recipient_agent_id, m.task_id,
         m.payload_json, m.created_at FROM agent_messages m
         LEFT JOIN agent_message_claims c ON c.message_id=m.message_id
@@ -969,17 +993,26 @@ export function createSqliteAgentStore(options = {}) {
   }
   async function releaseAgentMessageClaim(agentId, messageId, ownerId) {
     assertId(agentId, AGENT_ID, 'recipient agent ID');
+    if (typeof ownerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(ownerId)) throw new AgentStoreError('INVALID_OWNER', 'Message claim owner ID is invalid');
     const db = await ready();
-    return db.transaction((tx) => tx.prepare(`DELETE FROM agent_message_claims
+    return db.transaction((tx) => {
+      if (!tx.prepare('SELECT 1 AS registered FROM agent_configs WHERE agent_id=?').get(agentId)) {
+        throw new AgentStoreError('MESSAGE_RECIPIENT_UNREGISTERED', 'Message recipient is not a registered agent');
+      }
+      return tx.prepare(`DELETE FROM agent_message_claims
       WHERE message_id=? AND owner_id=? AND EXISTS (
         SELECT 1 FROM agent_messages WHERE message_id=? AND recipient_agent_id=? AND delivered_at IS NULL
-      )`).run(messageId, ownerId, messageId, agentId).changes === 1);
+      )`).run(messageId, ownerId, messageId, agentId).changes === 1;
+    });
   }
   async function acknowledgeAgentMessage(agentId, messageId, ownerId) {
     assertId(agentId, AGENT_ID, 'recipient agent ID');
     if (typeof ownerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(ownerId)) throw new AgentStoreError('INVALID_OWNER', 'Message acknowledgement owner ID is required');
     const db = await ready(), now = clock();
     return db.transaction((tx) => {
+      if (!tx.prepare('SELECT 1 AS registered FROM agent_configs WHERE agent_id=?').get(agentId)) {
+        throw new AgentStoreError('MESSAGE_RECIPIENT_UNREGISTERED', 'Message recipient is not a registered agent');
+      }
       const claim = tx.prepare('SELECT 1 AS valid FROM agent_message_claims WHERE message_id=? AND owner_id=? AND expires_at>?')
         .get(messageId, ownerId, now);
       if (!claim) return false;

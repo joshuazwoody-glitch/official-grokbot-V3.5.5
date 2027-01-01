@@ -873,6 +873,9 @@ test('system delivers durable agent messages with idempotency keys and acknowled
     await system.close();
     await fs.rm(dataDir, { recursive: true, force: true });
   });
+  await system.registerAgent('agent-sender', { role: 'developer' });
+  await system.registerAgent('agent-recipient', { role: 'developer' });
+  await system.agentStore.createTask({ agentId: 'agent-sender', taskId: 'task-message', input: 'message task' });
   const message = {
     messageId: 'system-message-1', senderAgentId: 'agent-sender',
     recipientAgentId: 'agent-recipient', taskId: 'task-message',

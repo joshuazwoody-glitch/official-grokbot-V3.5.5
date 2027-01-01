@@ -390,13 +390,16 @@ test('durable messages are idempotent and reject message ID content conflicts', 
   let now = 200_000;
   const store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
   t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
-  const message = { messageId: 'msg-1', senderAgentId: 'agent-a', recipientAgentId: 'agent-b', taskId: 'task-1', payload: { text: 'hello' } };
+  await store.saveAgentConfig('agent-a', { name: 'Sender' });
+  await store.saveAgentConfig('agent-b', { name: 'Recipient' });
+  await store.createTask({ agentId: 'agent-a', taskId: 'task-1', input: 'message context' });
+  const message = { messageId: 'msg-1', senderAgentId: 'agent-a', recipientAgentId: 'agent-b', taskId: 'task-1', payload: { text: 'hello', apiKey: 'redact-this' } };
   assert.deepEqual(await store.sendAgentMessage(message), { accepted: true, duplicate: false });
   assert.deepEqual(await store.sendAgentMessage(message), { accepted: true, duplicate: true });
   await assert.rejects(() => store.sendAgentMessage({ ...message, payload: { text: 'different' } }), { code: 'MESSAGE_ID_CONFLICT' });
   const inbox = await store.receiveAgentMessages('agent-b');
   assert.equal(inbox.length, 1);
-  assert.deepEqual(inbox[0].payload, { text: 'hello' });
+  assert.deepEqual(inbox[0].payload, { text: 'hello', apiKey: '[REDACTED]' });
   const firstClaim = await store.claimAgentMessages('agent-b', 'process-a', { limit: 1, leaseMs: 1000 });
   assert.equal(firstClaim.length, 1);
   assert.equal(firstClaim[0].messageId, 'msg-1');
@@ -531,9 +534,12 @@ test('unacknowledged message claims survive store restart and are reassigned aft
   let now = 400_000;
   let store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
   t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.saveAgentConfig('sender', { name: 'Sender' });
+  await store.saveAgentConfig('receiver', { name: 'Receiver' });
+  await store.createTask({ agentId: 'sender', taskId: 'restart-message-task', input: 'restart' });
   await store.sendAgentMessage({
     messageId: 'restart-message', senderAgentId: 'sender', recipientAgentId: 'receiver',
-    payload: { kind: 'recoverable' }
+    taskId: 'restart-message-task', payload: { kind: 'recoverable' }
   });
   const first = await store.claimAgentMessages('receiver', 'old-process', { leaseMs: 1000 });
   assert.equal(first.length, 1);
@@ -827,4 +833,32 @@ test('task artifact bounds and metadata names are enforced before storage', asyn
     }),
     { code: 'INVALID_PROVENANCE' }
   );
+});
+
+
+test('durable messaging rejects spoofed senders, unregistered recipients and foreign task references', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-message-authorization-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.saveAgentConfig('registered-a', { name: 'A' });
+  await store.saveAgentConfig('registered-b', { name: 'B' });
+  await store.saveAgentConfig('registered-c', { name: 'C' });
+  await store.createTask({ agentId: 'registered-a', taskId: 'owned-task', input: 'mine' });
+  await store.createTask({ agentId: 'registered-c', taskId: 'foreign-task', input: 'not mine' });
+  await assert.rejects(() => store.sendAgentMessage({
+    messageId: 'unknown-sender', senderAgentId: 'unregistered', recipientAgentId: 'registered-b',
+    payload: { text: 'spoof' }
+  }), { code: 'MESSAGE_SENDER_UNREGISTERED' });
+  await assert.rejects(() => store.sendAgentMessage({
+    messageId: 'unknown-recipient', senderAgentId: 'registered-a', recipientAgentId: 'unregistered',
+    payload: { text: 'bad destination' }
+  }), { code: 'MESSAGE_RECIPIENT_UNREGISTERED' });
+  await assert.rejects(() => store.sendAgentMessage({
+    messageId: 'foreign-task-ref', senderAgentId: 'registered-a', recipientAgentId: 'registered-b',
+    taskId: 'foreign-task', payload: { text: 'reference other task' }
+  }), { code: 'MESSAGE_TASK_FORBIDDEN' });
+  assert.deepEqual(await store.sendAgentMessage({
+    messageId: 'owned-task-ref', senderAgentId: 'registered-a', recipientAgentId: 'registered-b',
+    taskId: 'owned-task', payload: { text: 'authorized reference' }
+  }), { accepted: true, duplicate: false });
 });
