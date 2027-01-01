@@ -530,10 +530,62 @@ export function createGrokBotSystem(options = {}) {
       if (typeof agentStore.receiveAgentMessages !== 'function') throw new Error('Durable messaging requires the SQLite agent store');
       return agentStore.receiveAgentMessages(agentId, messageOptions);
     },
-    acknowledgeAgentMessage: (agentId, messageId) => {
+    claimAgentMessages: (agentId, ownerId, messageOptions) => {
       assertAgentId(agentId);
-      if (typeof agentStore.acknowledgeAgentMessage !== 'function') throw new Error('Durable messaging requires the SQLite agent store');
-      return agentStore.acknowledgeAgentMessage(agentId, messageId);
+      if (typeof agentStore.claimAgentMessages !== 'function') throw new Error('Leased durable messaging requires the SQLite agent store');
+      return agentStore.claimAgentMessages(agentId, ownerId, messageOptions);
+    },
+    releaseAgentMessageClaim: (agentId, messageId, ownerId) => {
+      assertAgentId(agentId);
+      if (typeof agentStore.releaseAgentMessageClaim !== 'function') throw new Error('Leased durable messaging requires the SQLite agent store');
+      return agentStore.releaseAgentMessageClaim(agentId, messageId, ownerId);
+    },
+    acknowledgeAgentMessage: (agentId, messageId, ownerId) => {
+      assertAgentId(agentId);
+      if (typeof agentStore.acknowledgeAgentMessage !== 'function') throw new Error('Leased durable messaging requires the SQLite agent store');
+      return agentStore.acknowledgeAgentMessage(agentId, messageId, ownerId);
+    },
+    deliverAgentMessages: async (agentId, handler, messageOptions = {}) => {
+      assertAgentId(agentId);
+      if (typeof handler !== 'function') throw new TypeError('Message handler must be a function');
+      if (typeof agentStore.claimAgentMessages !== 'function') throw new Error('Leased durable messaging requires the SQLite agent store');
+      const ownerId = messageOptions.ownerId ?? ('p' + process.pid + '-' + randomUUID());
+      const leaseMs = messageOptions.leaseMs ?? 30_000;
+      const limit = messageOptions.limit ?? 20;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Message delivery limit must be between 1 and 100');
+      const delivered = [];
+      const failures = [];
+      for (let index = 0; index < limit; index++) {
+        const batch = await agentStore.claimAgentMessages(agentId, ownerId, { limit: 1, leaseMs });
+        if (!batch.length) break;
+        const message = batch[0];
+        let heartbeatTimer;
+        let heartbeatFailed = false;
+        let heartbeatBusy = false;
+        heartbeatTimer = setInterval(async () => {
+          if (heartbeatBusy || heartbeatFailed) return;
+          heartbeatBusy = true;
+          try {
+            heartbeatFailed = !await agentStore.renewAgentMessageClaim(agentId, message.messageId, ownerId, leaseMs);
+          } catch { heartbeatFailed = true; }
+          finally { heartbeatBusy = false; }
+        }, Math.max(10, Math.floor(leaseMs / 3)));
+        try {
+          await handler(message, { idempotencyKey: message.messageId });
+          if (heartbeatFailed) throw new Error('Message delivery claim was lost before acknowledgement');
+          if (!await agentStore.acknowledgeAgentMessage(agentId, message.messageId, ownerId)) {
+            throw new Error('Message acknowledgement rejected because the delivery claim expired or changed owner');
+          }
+          delivered.push(message.messageId);
+        } catch (error) {
+          await agentStore.releaseAgentMessageClaim(agentId, message.messageId, ownerId).catch(() => false);
+          failures.push({ messageId: message.messageId, error: String(error?.message ?? error).slice(0, 500) });
+          break;
+        } finally {
+          clearInterval(heartbeatTimer);
+        }
+      }
+      return { delivered, failures };
     },
     reconcileStalledTasks: (reconcileOptions) =>
       orchestratorAdapter.reconcileStalledTasks(reconcileOptions),
