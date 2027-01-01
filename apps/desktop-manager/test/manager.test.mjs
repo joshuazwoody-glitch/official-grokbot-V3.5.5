@@ -663,8 +663,9 @@ test('named-volume backup snapshots all stopped agents and restores into fresh p
   const restoredResponse = await second.request(`/backups/${backup.backupId}/restore`, {
     method: 'POST', headers: auth, body: JSON.stringify({})
   });
-  assert.equal(restoredResponse.status, 200);
-  const result = await restoredResponse.json();
+  const restoredBody = await restoredResponse.clone().json();
+  assert.equal(restoredResponse.status, 200, JSON.stringify(restoredBody));
+  const result = restoredBody;
   assert.deepEqual(result.restoredAgents.sort(), ['backup-agent-a', 'backup-agent-b']);
   assert.equal(restored.length, 2);
   assert.ok(restored.every((entry) => entry.text.startsWith('snapshot:grokbot-') && entry.volume.endsWith('-home')));
@@ -710,7 +711,8 @@ test('failed multi-agent named-volume restore rolls back newly-created desktops 
   const failed = await second.request(`/backups/${backup.backupId}/restore`, {
     method: 'POST', headers: auth, body: JSON.stringify({})
   });
-  assert.equal(failed.status, 502);
+  const failedBody = await failed.clone().json();
+  assert.equal(failed.status, 502, JSON.stringify(failedBody));
   assert.equal((await (await second.request('/desktops', { headers: auth })).json()).desktops.length, 0);
   assert.ok(second.calls.some((args) => args[0] === 'volume' && args[1] === 'rm'),
     'rollback removes newly-created restore volumes');
