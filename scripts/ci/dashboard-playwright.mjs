@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import net from 'node:net';
 import { chromium } from 'playwright-core';
 import { createRuntimeHost } from '../../apps/runtime-host/src/index.mjs';
 
@@ -63,9 +64,16 @@ const system = {
   }
 };
 
-const host = createRuntimeHost({ token, host: '127.0.0.1', port: 0, system });
-const address = await host.listen();
-const baseUrl = 'http://127.0.0.1:' + address.port;
+const portProbe = net.createServer();
+await new Promise((resolve, reject) => {
+  portProbe.once('error', reject);
+  portProbe.listen(0, '127.0.0.1', resolve);
+});
+const port = portProbe.address().port;
+await new Promise((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
+const baseUrl = 'http://127.0.0.1:' + port;
+const host = createRuntimeHost({ token, host: '127.0.0.1', port, allowedOrigins: [baseUrl], system });
+await host.listen();
 let browser;
 try {
   browser = await chromium.launch({ headless: true });
@@ -104,6 +112,7 @@ try {
   await page.getByText('Created agent-new').waitFor();
   assert.equal(await page.locator('#global-agent-select').inputValue(), 'agent-new');
 
+  await page.locator('#agent-model-select option[value="ollama/qwen3:8b"]').waitFor();
   await page.locator('#agent-model-select').selectOption('ollama/qwen3:8b');
   await page.locator('#agent-model-form button[type="submit"]').click();
   await page.getByText('Model selection saved.').waitFor();
