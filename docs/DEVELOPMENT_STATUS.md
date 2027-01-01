@@ -1,13 +1,13 @@
 # Development status
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
 
 ## Verified repository checkpoint
 
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
-- Verified implementation HEAD: `3a12e70957ca9ef23afc10441a983f32785d0b05`
-- Latest full CI: [53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990) — success on Linux and Windows plus exact Node.js 22.22.3 jobs on both operating systems.
+- Current branch HEAD at documentation update: `bb82bf6e547f3b02edca3fabc326b1a9e0c5a861`
+- Latest completed full CI: [53079167073](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079167073) — success on Linux and Windows, exact Node.js 22.22.3 on both, Docker build and live noVNC smoke. Current-head run [53079866761](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079866761) passed the software suites and exact-minimum Node jobs; Docker/noVNC was still in progress at this update.
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
 
 ## Implemented foundations
@@ -16,7 +16,7 @@ Last updated: 2026-12-31.
 - Docker Debian/XFCE/Xvfb/Chromium/x11vnc/noVNC image and authenticated loopback desktop manager with per-agent container, network and persistent home volume.
 - Versioned universal tool registry with schema validation, agent assignments/scopes, permission tiers, approval binding, timeouts, cancellation, input/output bounds, retry policy, audit/result hooks and reliability metrics.
 - File-backed tool execution/audit store with JSONL persistence, redaction, task-linked queries, result artifacts, integrity hashes and agent-scoped access.
-- Agent runtime, transactional SQLite-backed agent store (default), legacy JSON import with SHA-256 manifests/conflict preservation, explicit file-store fallback, role profiles, bounded coordinator-to-specialist delegation, parent/child task records, dependency checks, concurrency budgets, cancellation, heartbeats and stale-task reconciliation.
+- Agent runtime, transactional SQLite-backed agent store (default), legacy JSON import with SHA-256 manifests/conflict preservation, explicit file-store fallback, role profiles, bounded coordinator-to-specialist delegation, durable worker leases/fencing/heartbeats, cross-process cancellation, conservative side-effect retry boundaries, leased durable agent messaging, and dependency-aware DAG scheduling.
 - Desktop screenshot/input tools, Playwright browser tools, per-agent filesystem tools and an opt-in isolated terminal adapter routed through the central registry.
 - MCP supervisor and registry bridge with authorization proof and approval integration. Live transport and credential-vault acceptance remains separate.
 - Multi-provider router for OpenAI, Anthropic, Google/Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and Ollama. Model capabilities are explicitly configured; keys come from environment variables; Ollama is keyless by default. Protocol tests use stubs and do not prove live vendor credentials or availability.
@@ -48,11 +48,10 @@ This is automated GitHub-hosted CI evidence. It is not proof of interactive oper
 - Full Linux and Windows CI plus exact Node.js 22.22.3 unit/system jobs passed in [run 53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990). Linux Docker image and live noVNC smoke passed.
 - Operational backup/restore, power-loss fault injection, and actual Windows 11 host acceptance remain outstanding; do not claim those are tested.
 
-## Stage 3 — reliable multi-agent orchestration (next)
-- Harden atomic concurrency reservations and durable task leases so simultaneous coordinator calls cannot exceed coordinator/global/parent budgets.
-- Add restart-safe task lifecycle reconciliation, heartbeats, cancellation/timeouts, and conservative retry semantics.
-- Add structured agent-to-agent messages and shared task context with persistent ownership/authorization.
-- Introduce DAG scheduling only after the above behavior is persisted and covered by concurrency/recovery tests.
+## Stage 3 — reliable multi-agent orchestration (in progress)
+- Implemented: SQLite worker leases, monotonic fencing tokens, automatic runtime claim/renew/release, fenced writes, persisted tool side-effect boundaries, durable cross-process cancellation, expired-lease recovery, leased message delivery/acknowledgement, and DAG scheduling with cycle detection and dependency failure propagation.
+- Implemented and CI-tested: two-process same-task claim exclusion, shared worker-capacity limits, runtime lease competition, cancellation via an independent SQLite connection, deterministic lease expiry/reassignment, stale-fence rejection, durable message deduplication/claim recovery, DAG order/cycle/failure handling.
+- Remaining: full child-process crash-and-restart integration test, automatic retry/resume policy after process death, richer shared context/artifact authorization, durable dependency graph recovery across scheduler restarts, and full end-to-end tests for every multi-process race.
 
 ### Agent collaboration
 - General DAG scheduling and durable leases.
@@ -69,3 +68,11 @@ This is automated GitHub-hosted CI evidence. It is not proof of interactive oper
 ## Verification discipline
 
 Do not describe a feature as complete solely because it is documented or mocked. Keep automated CI, live provider tests, browser E2E and target Windows-host acceptance separate. The current desktop container is a trusted-local development prototype, not a hardened hostile-code or public multi-tenant boundary.
+
+## Current Stage 3 boundary
+
+Message delivery is at-least-once, not mathematically exactly-once across arbitrary external side effects. The delivery API passes a stable message ID as an idempotency key and acknowledges only while holding the current claim. Handlers must use that key when their work can cause an external side effect.
+
+Expired running tasks are recovered as interrupted and receive a higher fencing token when reclaimed. The system does not yet autonomously restart every interrupted task or guarantee exactly-once replay of external tool effects. Tool execution boundaries are persisted before executor entry to prevent unsafe automatic replay after an uncertain crash.
+
+DAG scheduling is implemented through `scheduleDag`; it validates cycles before creating tasks, runs dependency-ready nodes with bounded concurrency, and fails descendants whose prerequisites fail. A fully running, restartable background DAG controller and persisted scheduler cursor remain future work.

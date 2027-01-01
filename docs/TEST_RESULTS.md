@@ -1,6 +1,6 @@
 # Test results
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
 
 ## Stage 1 SQLite infrastructure
 
@@ -107,3 +107,34 @@ Earlier successful runs include:
 - [52986463525](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/52986463525): six software test groups, Docker image build and desktop/noVNC/terminal smoke.
 
 Historical pending entries from earlier checkpoints are superseded by the latest workflow above. Preserve the distinction between automated CI and target-host acceptance.
+
+## Stage 3 durable orchestration integration
+
+### Implementation
+
+- `ac92569451aaf2dcfa56ed81a339f1368dd88d91` — runtime lease claiming, heartbeat renewal, fenced task/history writes and release.
+- `e7e865848f550e8596920897ff5b57147ed8c982` — verify lease ownership before model/tool work.
+- `8fff58e922a5ed41940f4200a1ecc2df8b78345b` — competing runtime lease test.
+- `a6733c5f1d8a227d648330bda7d7415df352c969` — system-level durable cancellation and message API.
+- `ba8d3a4e246b5a82322c6ff6b225c0dfb24a4eea` — independent-store cancellation test.
+- `a32778ee7a6c4c7db655a2bab180d98f2dc75466` / `a8b056eb2f26f9066a85586728d46be910ab3691` / `f72bbd065df7305dad6e507255d390ed2fe150a9` — DAG scheduler, system exposure, and order/cycle/failure tests.
+- `a3394b0aeb79cdda684ca9f94e3e20be64e14702` — keep active heartbeat timers alive until worker exit.
+- `872db7ae3bd0875b6c27af701b3e255c655365f9` — include DAG scheduler tests in the unit suite.
+- `4823eb91a2b13161bffb2049dfdeb09379e6a56d` — bounded retry for concurrent SQLite WAL initialization locks.
+- `1d6bcaa6d8ee3f1974d0ffbea8386f29667e36ea` / `86eac34e06c565618a2097f2975a28a7221e70c7` — persist the tool side-effect boundary before executor entry and recover expired leases during reconciliation.
+- `2b2458b970fd8b3cbb11dd4e36a3f2226ffae209` / `8373866203435b983d27fd412628fc1099f34e55` — exclusive leased message claims, renew/release, acknowledgements and system delivery.
+- `d9197060cbd4e30b04e99995e2e2a42e2f0aa8a8` / `7d49e1c4636ab07c6c51ece534323a81c9ff62d6` / `bb82bf6e547f3b02edca3fabc326b1a9e0c5a861` — deterministic lease/message tests and system delivery test corrections.
+
+### Automated verification
+
+- [Run 53079167073](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079167073), commit `4823eb91a2b13161bffb2049dfdeb09379e6a56d`: **SUCCESS**. Linux and Windows full suites, Node.js 22.22.3 on both, Docker image build and live noVNC smoke all passed.
+- [Run 53079866761](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079866761), current implementation candidate `bb82bf6e547f3b02edca3fabc326b1a9e0c5a861`: Linux/Windows software suites and exact Node.js 22.22.3 jobs passed. Docker image build and live noVNC smoke were still running at the documentation checkpoint.
+- Tests added/updated cover runtime lease exclusion, cancellation through a second SQLite connection, pre-tool side-effect persistence, DAG ordering/parallel branches/cycle rejection/failure propagation, deterministic lease expiry/reassignment/fencing, separate-process worker capacity and same-task claim exclusion, message idempotency/claim expiry/owner-checked acknowledgement, and system-level message delivery.
+
+### Known limitations
+
+- Message delivery is at-least-once. The handler receives a stable idempotency key; external side effects require handler-level deduplication.
+- Expired tasks are marked interrupted and may be reclaimed with a new fencing token; fully autonomous restart retry is not yet implemented.
+- The persisted tool boundary prevents unsafe replay after an uncertain crash, but does not provide transactional rollback of arbitrary external tool side effects.
+- DAG execution is dependency-aware and bounded, but a continuously running, restartable background DAG controller is not yet implemented.
+- Target Windows 11 host acceptance, backup/restore, power-loss fault injection, live vendor credentials, and full browser E2E remain outstanding.
