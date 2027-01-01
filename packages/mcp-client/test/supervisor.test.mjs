@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import {
-  createMcpSupervisor, McpError, validateMcpServerConfig
+  createMcpSupervisor, McpError, validateMcpServerConfig, resolveAllowedWorkingDirectory
 } from '../src/supervisor.mjs';
 
 function createFakeFactory() {
@@ -323,4 +326,41 @@ test('uses the official SDK client and Streamable HTTP handler for a real protoc
   } finally {
     await supervisor.removeServer('sdk-server');
   }
+});
+
+
+test('stdio working-directory allowlists resolve symlinks before authorizing paths', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-mcp-cwd-'));
+  const approvedRoot = path.join(parent, 'approved');
+  const outsideRoot = path.join(parent, 'outside');
+  await fs.mkdir(approvedRoot);
+  await fs.mkdir(outsideRoot);
+  const inside = path.join(approvedRoot, 'inside');
+  await fs.mkdir(inside);
+  const escape = path.join(approvedRoot, 'escape');
+  try {
+    await fs.symlink(outsideRoot, escape, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    await fs.rm(parent, { recursive: true, force: true });
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error?.code)) {
+      t.skip('symlink creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+
+  assert.equal(await resolveAllowedWorkingDirectory(inside, [approvedRoot]), await fs.realpath(inside));
+  await assert.rejects(
+    () => resolveAllowedWorkingDirectory(escape, [approvedRoot]),
+    { code: 'MCP_STDIO_CWD_DENIED' }
+  );
+  await assert.rejects(
+    () => resolveAllowedWorkingDirectory(outsideRoot, [approvedRoot]),
+    { code: 'MCP_STDIO_CWD_DENIED' }
+  );
+  await assert.rejects(
+    () => resolveAllowedWorkingDirectory(inside, []),
+    { code: 'MCP_STDIO_CWD_DENIED' }
+  );
 });

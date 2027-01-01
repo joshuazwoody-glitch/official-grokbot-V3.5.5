@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { isAbsolute, resolve, relative, sep } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 
 const ID_PATTERN = /^[a-z][a-z0-9-]{1,62}$/;
 const AGENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -163,7 +164,7 @@ function validateStdio(stdio) {
   return {
     command: stdio.command,
     args: [...(stdio.args ?? [])],
-    ...(stdio.cwd ? { cwd: stdio.cwd } : {}),
+    ...(workingDirectory ? { cwd: workingDirectory } : {}),
     trustAcknowledged: true,
     executionBoundary: 'trusted-host',
     environmentRefs: { ...refs }
@@ -196,13 +197,34 @@ export function validateMcpServerConfig(input, options = {}) {
   return config;
 }
 
-function assertPathInside(candidate, roots) {
-  const absolute = resolve(candidate);
-  return roots.some((root) => {
-    const base = resolve(root);
-    const rel = relative(base, absolute);
-    return rel === '' || (!rel.startsWith('..' + (sep)) && rel !== '..' && !isAbsolute(rel));
+export async function resolveAllowedWorkingDirectory(candidate, roots) {
+  if (typeof candidate !== 'string' || !isAbsolute(candidate) ||
+      !Array.isArray(roots) || roots.length === 0 ||
+      roots.some((root) => typeof root !== 'string' || !isAbsolute(root))) {
+    throw new McpError('MCP_STDIO_CWD_DENIED', 'Stdio working directory and allowlist roots must be absolute paths');
+  }
+  let canonicalCandidate;
+  let canonicalRoots;
+  try {
+    [canonicalCandidate, canonicalRoots] = await Promise.all([
+      realpath(candidate),
+      Promise.all(roots.map((root) => realpath(root)))
+    ]);
+    const candidateInfo = await stat(canonicalCandidate);
+    if (!candidateInfo.isDirectory()) throw new Error('Working directory is not a directory');
+  } catch {
+    throw new McpError('MCP_STDIO_CWD_DENIED', 'Stdio working directory or an approved root does not exist as a directory');
+  }
+  const allowed = canonicalRoots.some((root) => {
+    const rel = relative(root, canonicalCandidate);
+    return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
   });
+  if (!allowed) {
+    throw new McpError('MCP_STDIO_CWD_DENIED', 'Stdio working directory resolves outside the approved working-directory roots');
+  }
+  // Pass the canonical path to the child rather than the caller-supplied path,
+  // so a symlink swap cannot redirect the process after this authorization.
+  return canonicalCandidate;
 }
 
 function bounded(value, maxBytes) {
@@ -547,9 +569,9 @@ export function createSdkMcpConnectorFactory(options = {}) {
     }
 
     const stdio = config.stdio;
-    if (stdio.cwd && (allowedWorkingDirectories.length === 0 || !assertPathInside(stdio.cwd, allowedWorkingDirectories))) {
-      throw new McpError('MCP_STDIO_CWD_DENIED', 'Stdio working directory is outside the approved working-directory roots');
-    }
+    const workingDirectory = stdio.cwd
+      ? await resolveAllowedWorkingDirectory(stdio.cwd, allowedWorkingDirectories)
+      : undefined;
     const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
     const platformEnv = {};
     for (const key of ['PATH', 'HOME', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL']) {
