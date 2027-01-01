@@ -31,7 +31,7 @@ async function resolvePhysicalDirectory(candidate) {
       if (!info.isDirectory()) {
         throw new BackupError('BACKUP_PATH_INVALID', 'Backup path parents must resolve to directories');
       }
-      return path.resolve(canonical, ...missing.reverse());
+      return path.resolve(canonical, ...missing);
     } catch (error) {
       if (error instanceof BackupError) throw error;
       if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') {
