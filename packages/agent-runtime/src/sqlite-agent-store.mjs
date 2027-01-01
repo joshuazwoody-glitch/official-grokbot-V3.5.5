@@ -607,6 +607,19 @@ export function createSqliteAgentStore(options = {}) {
       return { acquired: true, agentId: input.agentId, taskId: input.taskId, ownerId: input.ownerId, leaseId, fencingToken: token, expiresAt };
     });
   }
+  async function getTaskLease(agentId, taskId) {
+    assertId(agentId, AGENT_ID, 'agent ID'); assertId(taskId, TASK_ID, 'task ID');
+    const db = await ready(), now = clock();
+    const row = db.prepare(`SELECT owner_id, lease_id, fencing_token, coordinator_id, expires_at, heartbeat_at
+      FROM task_leases WHERE agent_id=? AND task_id=?`).get(agentId, taskId);
+    if (!row) return null;
+    return {
+      agentId, taskId, ownerId: row.owner_id, leaseId: row.lease_id,
+      fencingToken: row.fencing_token, coordinatorId: row.coordinator_id,
+      expiresAt: row.expires_at, heartbeatAt: row.heartbeat_at,
+      active: row.expires_at > now
+    };
+  }
   async function renewTaskLease(input) {
     const db = await ready(), now = clock(), leaseMs = input.leaseMs ?? 30_000;
     if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) throw new AgentStoreError('INVALID_LEASE', 'Lease duration must be 1 second to 10 minutes');
@@ -1103,7 +1116,7 @@ export function createSqliteAgentStore(options = {}) {
     root, initialize, close, saveAgentConfig, getAgentConfig, listAgents,
     saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig,
     loadHistory, appendHistory, appendHistoryWithFence, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks,
-    requestTaskCancellation, claimTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases, scheduleRecoverableTasks, claimDueTaskRetries, releaseTaskRetryClaim,
+    requestTaskCancellation, claimTaskLease, getTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases, scheduleRecoverableTasks, claimDueTaskRetries, releaseTaskRetryClaim,
     createDagRun, getDagRun, listDagRuns, listRecoverableDagRuns, claimDagRunLease, renewDagRunLease, releaseDagRunLease, updateDagRunWithFence, updateTaskWithDagLease,
     sendAgentMessage, receiveAgentMessages, claimAgentMessages, renewAgentMessageClaim, releaseAgentMessageClaim, acknowledgeAgentMessage, listRunnableTasks
   };
