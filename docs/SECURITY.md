@@ -151,7 +151,7 @@ The following items remain OPEN and must not be treated as completed security co
 - no gateway WebSocket authentication / strict Origin-bound session upgrade;
 - no manager-only CDP architecture yet; CDP remains host-loopback published;
 - Chromium currently launches with `--no-sandbox`;
-- no enforceable outbound proxy with destination pinning for browser and terminal traffic;
+- the egress proxy is implemented and real-Docker CI verifies default-deny, per-agent policy, private-address rejection, direct-route/metadata bypass prevention, cross-agent denial, allowlisted HTTPS/port enforcement, and fail-closed proxy recovery;
 - Docker is not a hostile-code boundary and shares the host kernel.
 
 Operational rule for the Windows testing phase: single-user, trusted-local use only. Keep all service ports bound to loopback, do not use port forwarding, do not share viewer URLs, and do not run untrusted code or agents. The new root-level `SECURITY.md` points to this canonical detailed security model.
