@@ -112,7 +112,6 @@ try {
   await page.getByText('Created agent-new').waitFor();
   assert.equal(await page.locator('#global-agent-select').inputValue(), 'agent-new');
 
-  await page.locator('#agent-model-select option[value="ollama/qwen3:8b"]').waitFor();
   await page.locator('#agent-model-select').selectOption('ollama/qwen3:8b');
   await page.locator('#agent-model-form button[type="submit"]').click();
   await page.getByText('Model selection saved.').waitFor();
