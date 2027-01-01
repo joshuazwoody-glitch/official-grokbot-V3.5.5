@@ -90,7 +90,37 @@ async function inspectDesktop(desktop) {
   assert.equal(home.Type, 'volume');
   assert.equal(home.Name, desktop.volume);
   assert.deepEqual(Object.keys(info.NetworkSettings.Networks ?? {}), [desktop.network],
-    'desktop must be attached only to its own dedicated network');
+    'desktop must be attached only to its own dedicated internal network');
+  const net = JSON.parse(await dockerJson(['network', 'inspect', desktop.network]))[0];
+  assert.equal(net.Internal, true, 'agent network must be Docker-internal with no direct outbound route');
+}
+
+async function inspectEgressProxy(desktop) {
+  const suffix = desktop.id.replaceAll('-', '').slice(0, 16);
+  const proxyName = 'grokbot-' + suffix + '-proxy';
+  const egressNetwork = 'grokbot-' + suffix + '-egress';
+  const info = JSON.parse(await dockerJson(['inspect', proxyName]))[0];
+  assert.ok(info, 'per-agent egress proxy container must exist');
+  assert.equal(info.State.Running, true);
+  assert.equal(info.Config.User, '10001:10001');
+  assert.equal(info.HostConfig.Privileged, false);
+  assert.equal(info.HostConfig.ReadonlyRootfs, true);
+  assert.ok((info.HostConfig.CapDrop ?? []).includes('ALL'));
+  assert.ok(info.HostConfig.SecurityOpt?.some((item) => item.includes('no-new-privileges')));
+  assert.equal(info.HostConfig.Memory, 128 * 1024 * 1024);
+  assert.equal(info.HostConfig.PidsLimit, 64);
+  assert.ok(!(info.Mounts ?? []).some((mount) => mount.Type === 'bind'),
+    'egress proxy must not receive host bind mounts');
+  assert.equal(Object.values(info.HostConfig.PortBindings ?? {}).flat().length, 0,
+    'egress proxy must not publish a host port');
+  const attached = Object.keys(info.NetworkSettings.Networks ?? {}).sort();
+  assert.deepEqual(attached, [desktop.network, egressNetwork].sort());
+  const privateNetwork = JSON.parse(await dockerJson(['network', 'inspect', desktop.network]))[0];
+  const outwardNetwork = JSON.parse(await dockerJson(['network', 'inspect', egressNetwork]))[0];
+  assert.equal(privateNetwork.Internal, true);
+  assert.equal(outwardNetwork.Internal, false);
+  assert.equal(Object.keys(privateNetwork.Containers ?? {}).length, 2,
+    'private agent network must contain only its desktop and egress proxy');
 }
 
 async function readTextAt(baseUrl, desktop, agentId, filePath) {
@@ -161,11 +191,49 @@ try {
     'multi-container-proof.txt');
   assert.equal(crossAgentRead.response.status, 403);
 
-  const [coordinatorInspect, specialistInspect] = await Promise.all([
-    inspectDesktop(coordinator), inspectDesktop(specialist)
+  await Promise.all([
+    inspectDesktop(coordinator), inspectDesktop(specialist),
+    inspectEgressProxy(coordinator), inspectEgressProxy(specialist)
   ]);
-  void coordinatorInspect;
-  void specialistInspect;
+
+  // Real Docker-level default-deny check: direct sockets and cloud metadata
+  // cannot bypass the proxy, while the unconfigured proxy rejects HTTP.
+  for (const desktop of [coordinator, specialist]) {
+    for (const destination of ['http://1.1.1.1/', 'http://169.254.169.254/latest/meta-data/']) {
+      await assert.rejects(() => dockerJson([
+        'container', 'exec', desktop.container, '/usr/bin/curl',
+        '--noproxy', '*', '--connect-timeout', '2', '--max-time', '4',
+        '-sS', '-o', '/dev/null', '-w', '%{http_code}', destination
+      ]), 'direct internet and metadata requests must fail on an internal-only agent network');
+    }
+    for (const destination of ['http://example.com/', 'http://169.254.169.254/latest/meta-data/',
+      'http://127.0.0.1:8890/health']) {
+      const denied = await dockerJson([
+        'container', 'exec', desktop.container, '/usr/bin/curl',
+        '--proxy', 'http://grokbot-egress-proxy:3128', '--connect-timeout', '3', '--max-time', '5',
+        '-sS', '-o', '/dev/null', '-w', '%{http_code}', destination
+      ]);
+      assert.equal(denied.trim(), '403', 'default-deny proxy must return 403 for unlisted, metadata and loopback destinations');
+    }
+  }
+
+  const policyUpdate = await api('/desktops/' + coordinator.id + '/egress-policy', {
+    method: 'PUT',
+    body: { allowlist: [{ host: 'example.com', ports: [443] }] }
+  });
+  assert.equal(policyUpdate.response.status, 200, JSON.stringify(policyUpdate.value));
+  const allowedHttps = await dockerJson([
+    'container', 'exec', coordinator.container, '/usr/bin/curl',
+    '--proxy', 'http://grokbot-egress-proxy:3128', '--connect-timeout', '5', '--max-time', '15',
+    '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'https://example.com/'
+  ]);
+  assert.equal(allowedHttps.trim(), '200', 'allowlisted HTTPS egress must work through the proxy');
+  const deniedPort = await dockerJson([
+    'container', 'exec', coordinator.container, '/usr/bin/curl',
+    '--proxy', 'http://grokbot-egress-proxy:3128', '--connect-timeout', '3', '--max-time', '5',
+    '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'http://example.com/'
+  ]);
+  assert.equal(deniedPort.trim(), '403', 'the per-agent policy must enforce destination ports');
 
   // Snapshot every active agent volume at one quiescent point. The manager
   // stops both desktops, exports from read-only helper mounts, verifies SHA-256,
@@ -266,7 +334,7 @@ try {
     }
   }
   assert.equal(recoveredContent, specialistText, String(lastError?.message ?? lastError));
-  console.log('Real Docker acceptance passed: per-agent workspace isolation, private named volumes, individual and complete volume backup/restore with new volume mappings, SHA-256 manifest verification, container privilege/resource limits, and persistent-home recovery after docker kill.');
+  console.log('Real Docker acceptance passed: per-agent workspace isolation, internal-only agent networks, default-deny egress with direct-route and metadata bypass rejection, allowlisted HTTPS proxy egress and port enforcement, private named volumes, individual and complete volume backup/restore, SHA-256 verification, resource limits, and persistent-home recovery after docker kill.');
 
 } finally {
   if (secondaryServerListening) {

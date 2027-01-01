@@ -28,7 +28,8 @@ COPY start-desktop.sh /usr/local/bin/start-desktop
 COPY grokbot-fs.py /usr/local/bin/grokbot-fs
 COPY grokbot-terminal.py /usr/local/bin/grokbot-terminal
 COPY grokbot-volume.py /usr/local/bin/grokbot-volume
-RUN chmod 0755 /usr/local/bin/start-desktop /usr/local/bin/grokbot-fs /usr/local/bin/grokbot-terminal /usr/local/bin/grokbot-volume
+COPY grokbot-egress-proxy.mjs /usr/local/bin/grokbot-egress-proxy.mjs
+RUN chmod 0755 /usr/local/bin/start-desktop /usr/local/bin/grokbot-fs /usr/local/bin/grokbot-terminal /usr/local/bin/grokbot-volume /usr/local/bin/grokbot-egress-proxy.mjs
 
 USER 10001:10001
 EXPOSE 6080 9223

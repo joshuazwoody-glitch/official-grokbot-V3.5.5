@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createDesktopManager, buildRunArgs, MAX_BODY_BYTES } from '../src/index.mjs';
+import { createDesktopManager, buildRunArgs, buildEgressProxyRunArgs, MAX_BODY_BYTES } from '../src/index.mjs';
 
 const TOKEN = 'test-token-with-at-least-32-characters-long';
 
@@ -97,15 +97,22 @@ test('creates isolated resources per agent and rejects duplicate agent desktop',
   assert.notEqual(first.browserPort, second.browserPort);
   assert.equal(first.browserPort, first.viewerPort + 10000);
 
-  const runCalls = calls.filter((args) => args[0] === 'run');
+  const runCalls = calls.filter((args) => args[0] === 'run' && args.some((arg) => arg.endsWith(':6080')));
+  const proxyCalls = calls.filter((args) => args[0] === 'run' && args.includes('/usr/local/bin/grokbot-egress-proxy.mjs'));
   assert.equal(runCalls.length, 2);
+  assert.equal(proxyCalls.length, 2);
   assert.ok(runCalls.every((args) => args.includes('--read-only')));
   assert.ok(runCalls.every((args) => args.includes('--cap-drop') && args.includes('ALL')));
   assert.ok(runCalls.every((args) => args.includes('--security-opt') && args.includes('no-new-privileges:true')));
   assert.ok(runCalls.every((args) => args.includes('--user') && args.includes('10001:10001')));
+  assert.ok(runCalls.every((args) => args.includes('--env') && args.includes('HTTP_PROXY=http://grokbot-egress-proxy:3128')));
   assert.ok(runCalls.every((args) => !args.some((arg) => arg.includes('/var/run/docker.sock'))));
   assert.ok(runCalls.every((args) => args.some((arg) => arg.startsWith('127.0.0.1:') && arg.endsWith(':6080'))));
   assert.ok(runCalls.every((args) => args.some((arg) => arg.startsWith('127.0.0.1:') && arg.endsWith(':9223'))));
+  assert.ok(proxyCalls.every((args) => args.includes('--network') && args.includes('128m') &&
+    args.includes('--cap-drop') && args.includes('ALL') && args.includes('--read-only')));
+  assert.equal(calls.filter((args) => args[0] === 'network' && args[1] === 'create' && args.includes('--internal')).length, 2);
+  assert.equal(calls.filter((args) => args[0] === 'network' && args[1] === 'connect' && args.includes('grokbot-egress-proxy')).length, 2);
 });
 
 test('start, stop, list and delete use only manager-owned resource identifiers', async (t) => {
@@ -174,6 +181,69 @@ test('run arguments enforce the container boundary and do not expose caller moun
   assert.ok(!args.some((arg) => arg.includes('type=bind') || arg.includes('docker.sock')));
   assert.ok(args.includes('grokbot-desktop:dev'));
   assert.ok(args.includes('127.0.0.1:27001:9223'));
+});
+
+test('administrator can set a validated per-agent egress allowlist; default is deny and invalid destinations are rejected', async (t) => {
+  const { request, manager, calls } = await withServer(t);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const created = await request('/desktops', {
+    method: 'POST', headers: auth, body: JSON.stringify({ agentId: 'agent-egress' })
+  });
+  assert.equal(created.status, 201);
+  const desktop = await created.json();
+
+  const initial = await request(`/desktops/${desktop.id}/egress-policy`, { headers: auth });
+  assert.equal(initial.status, 200);
+  assert.deepEqual((await initial.json()).allowlist, []);
+
+  const invalidIp = await request(`/desktops/${desktop.id}/egress-policy`, {
+    method: 'PUT', headers: auth, body: JSON.stringify({ allowlist: [{ host: '169.254.169.254', ports: [443] }] })
+  });
+  assert.equal(invalidIp.status, 400);
+  const invalidPort = await request(`/desktops/${desktop.id}/egress-policy`, {
+    method: 'PUT', headers: auth, body: JSON.stringify({ allowlist: [{ host: 'example.com', ports: [22] }] })
+  });
+  assert.equal(invalidPort.status, 400);
+
+  const changed = await request(`/desktops/${desktop.id}/egress-policy`, {
+    method: 'PUT', headers: auth,
+    body: JSON.stringify({ allowlist: [
+      { host: 'example.com', ports: [443] },
+      { host: '*.trusted.example', ports: [80, 443] }
+    ] })
+  });
+  assert.equal(changed.status, 200);
+  const value = await changed.json();
+  assert.deepEqual(value.allowlist, [
+    { host: '*.trusted.example', ports: [80, 443] },
+    { host: 'example.com', ports: [443] }
+  ]);
+  assert.deepEqual(manager.getDesktops()[0].egressAllowlist, value.allowlist);
+  const proxyRuns = calls.filter((args) => args[0] === 'run' && args.includes('/usr/local/bin/grokbot-egress-proxy.mjs'));
+  assert.ok(proxyRuns.length >= 2, 'policy update must replace the proxy process with an immutable updated policy');
+  assert.ok(proxyRuns.at(-1).some((arg) => arg.includes('GROKBOT_EGRESS_POLICY=') &&
+    arg.includes('example.com') && arg.includes('trusted.example')));
+});
+
+test('egress proxy runs as an isolated unprivileged sidecar with an immutable policy fingerprint', () => {
+  const args = buildEgressProxyRunArgs({
+    id: '00000000-0000-4000-8000-000000000001',
+    agentId: 'agent-egress',
+    egressProxy: 'grokbot-0000000000000001-proxy',
+    egressNetwork: 'grokbot-0000000000000001-egress',
+    image: 'grokbot-desktop:dev',
+    egressPolicy: [{ host: 'example.com', ports: [443] }]
+  });
+  assert.ok(args.includes('--read-only'));
+  assert.ok(args.includes('--cap-drop') && args.includes('ALL'));
+  assert.ok(args.includes('--user') && args.includes('10001:10001'));
+  assert.ok(args.includes('--memory') && args.includes('128m'));
+  assert.ok(args.includes('--pids-limit') && args.includes('64'));
+  assert.ok(args.includes('--network') && args.includes('grokbot-0000000000000001-egress'));
+  assert.ok(args.includes('--entrypoint') && args.includes('/usr/bin/node'));
+  assert.ok(args.includes('/usr/local/bin/grokbot-egress-proxy.mjs'));
+  assert.ok(!args.some((arg) => arg.includes('--publish') || arg.includes('docker.sock')));
+  assert.ok(args.some((arg) => arg.startsWith('com.grokbot.egress-policy-sha256=')));
 });
 
 test('enforces exact CORS origins and supports authenticated dashboard preflight', async (t) => {

@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  authorizeDestination, hostnameAllowed, isPublicAddress, normalizeEgressPolicy
+} from './grokbot-egress-proxy.mjs';
+
+test('administrator allowlist accepts exact hosts and explicit subdomain wildcards only', () => {
+  const rules = normalizeEgressPolicy([
+    { host: 'example.com', ports: [443] },
+    { host: '*.trusted.example', ports: [80, 443] }
+  ]);
+  assert.equal(hostnameAllowed('example.com', rules), true);
+  assert.equal(hostnameAllowed('api.trusted.example', rules), true);
+  assert.equal(hostnameAllowed('trusted.example', rules), false);
+  assert.equal(hostnameAllowed('notexample.com', rules), false);
+  assert.equal(hostnameAllowed('evil.example', rules), false);
+  assert.throws(() => normalizeEgressPolicy([{ host: '127.0.0.1', ports: [443] }]));
+  assert.throws(() => normalizeEgressPolicy([{ host: 'example.com', ports: [22] }]));
+  assert.throws(() => normalizeEgressPolicy([{ host: '*.com', ports: [443] }]));
+});
+
+test('IPv4 and IPv6 public-address filter rejects private, loopback, link-local, metadata and special ranges', () => {
+  for (const address of [
+    '0.0.0.0', '10.0.0.2', '100.64.0.1', '127.0.0.1',
+    '169.254.169.254', '172.16.0.1', '192.168.1.1',
+    '192.0.2.1', '198.18.0.1', '203.0.113.1', '224.0.0.1',
+    '::', '::1', '::ffff:127.0.0.1', 'fc00::1', 'fe80::1',
+    'ff02::1', '2001:db8::1', '2001:0:1::1', '2002:0808:0808::1',
+    '3fff::1'
+  ]) assert.equal(isPublicAddress(address), false, address);
+
+  for (const address of ['1.1.1.1', '8.8.8.8', '93.184.216.34',
+    '2606:4700:4700::1111', '2001:4860:4860::8888']) {
+    assert.equal(isPublicAddress(address), true, address);
+  }
+});
+
+test('DNS authorization pins a public address and rejects mixed public/private A or AAAA answers', async () => {
+  const rules = normalizeEgressPolicy([{ host: 'example.com', ports: [443] }]);
+  let observedOptions;
+  const pinned = await authorizeDestination('example.com', 443, rules, async (_host, options) => {
+    observedOptions = options;
+    return [
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 }
+    ];
+  });
+  assert.equal(pinned.address, '93.184.216.34');
+  assert.deepEqual(observedOptions, { all: true, verbatim: true });
+
+  await assert.rejects(
+    () => authorizeDestination('example.com', 443, rules, async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '169.254.169.254', family: 4 }
+    ]),
+    { code: 'EGRESS_ADDRESS_DENIED' }
+  );
+  await assert.rejects(
+    () => authorizeDestination('example.com', 443, rules, async () => [
+      { address: '2606:4700:4700::1111', family: 6 },
+      { address: 'fd00::1', family: 6 }
+    ]),
+    { code: 'EGRESS_ADDRESS_DENIED' }
+  );
+});
+
+test('DNS rebinding and unlisted redirects cannot be authorized by another answer or host', async () => {
+  const rules = normalizeEgressPolicy([{ host: 'allowed.example', ports: [443] }]);
+  await assert.rejects(
+    () => authorizeDestination('blocked.example', 443, rules, async () => [
+      { address: '93.184.216.34', family: 4 }
+    ]),
+    { code: 'EGRESS_DENIED' }
+  );
+  await assert.rejects(
+    () => authorizeDestination('allowed.example', 443, rules, async () => [
+      { address: '127.0.0.1', family: 4 }
+    ]),
+    { code: 'EGRESS_ADDRESS_DENIED' }
+  );
+  await assert.rejects(
+    () => authorizeDestination('allowed.example', 80, rules, async () => [
+      { address: '93.184.216.34', family: 4 }
+    ]),
+    { code: 'EGRESS_DENIED' }
+  );
+});
+
+test('DNS errors, empty answers, IP literals and unsupported ports fail closed', async () => {
+  const rules = normalizeEgressPolicy([{ host: 'example.com', ports: [443] }]);
+  await assert.rejects(() => authorizeDestination('example.com', 443, rules, async () => []),
+    { code: 'EGRESS_DNS_FAILED' });
+  await assert.rejects(() => authorizeDestination('example.com', 443, rules, async () => {
+    throw new Error('resolver offline');
+  }), { code: 'EGRESS_DNS_FAILED' });
+  await assert.rejects(() => authorizeDestination('127.0.0.1', 443, rules, async () => [
+    { address: '127.0.0.1', family: 4 }
+  ]), { code: 'EGRESS_DENIED' });
+});

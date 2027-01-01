@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -9,12 +9,16 @@ import {
   verifyVolumeBackupSet, exportDockerVolume, restoreDockerVolume
 } from './volume-backup.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { normalizeEgressPolicy } from '../../../runtimes/docker-desktop/grokbot-egress-proxy.mjs';
 
 const execFile = promisify(execFileCallback);
 const DEFAULT_IMAGE = 'grokbot-desktop:dev';
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const DESKTOP_ID = /^[0-9a-f-]{36}$/i;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1']);
+const EGRESS_PROXY_ALIAS = 'grokbot-egress-proxy';
+const EGRESS_PROXY_URL = 'http://' + EGRESS_PROXY_ALIAS + ':3128';
+const EGRESS_ISOLATION_VERSION = 1;
 export const MAX_BODY_BYTES = 160 * 1024;
 
 export class HttpError extends Error {
@@ -177,6 +181,8 @@ function safeRecord(record) {
     viewerPort: record.viewerPort,
     browserPort: Number.isInteger(record.browserPort) ? record.browserPort : null,
     image: record.image,
+    egressAllowlist: normalizeEgressPolicy(record.egressPolicy ?? []),
+    egressIsolation: record.egressIsolation ?? 0,
     status: record.status,
     createdAt: record.createdAt,
     viewerUrl: `http://127.0.0.1:${record.viewerPort}/vnc.html?autoconnect=true&resize=scale`
@@ -197,6 +203,14 @@ export function buildRunArgs(record) {
     '--tmpfs', '/tmp:rw,nosuid,nodev,uid=10001,gid=10001,mode=1777,size=512m',
     '--tmpfs', '/run:rw,nosuid,nodev,uid=10001,gid=10001,mode=755,size=64m',
     '--mount', `type=volume,src=${record.volume},dst=/home/grokbot`,
+    '--env', `HTTP_PROXY=${EGRESS_PROXY_URL}`,
+    '--env', `HTTPS_PROXY=${EGRESS_PROXY_URL}`,
+    '--env', `ALL_PROXY=${EGRESS_PROXY_URL}`,
+    '--env', `http_proxy=${EGRESS_PROXY_URL}`,
+    '--env', `https_proxy=${EGRESS_PROXY_URL}`,
+    '--env', `all_proxy=${EGRESS_PROXY_URL}`,
+    '--env', 'NO_PROXY=localhost,127.0.0.1,::1',
+    '--env', 'no_proxy=localhost,127.0.0.1,::1',
     '--publish', `127.0.0.1:${record.viewerPort}:6080`,
     '--publish', `127.0.0.1:${record.browserPort}:9223`,
     '--memory', '2g',
@@ -206,6 +220,40 @@ export function buildRunArgs(record) {
     '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges:true',
     record.image
+  ];
+}
+
+export function egressPolicyFingerprint(recordOrPolicy) {
+  const policy = Array.isArray(recordOrPolicy)
+    ? normalizeEgressPolicy(recordOrPolicy)
+    : normalizeEgressPolicy(recordOrPolicy?.egressPolicy ?? []);
+  return createHash('sha256').update(JSON.stringify(policy)).digest('hex');
+}
+
+export function buildEgressProxyRunArgs(record) {
+  const policy = normalizeEgressPolicy(record.egressPolicy ?? []);
+  return [
+    'run', '--detach', '--init',
+    '--name', record.egressProxy,
+    '--network', record.egressNetwork,
+    '--label', 'com.grokbot.managed=true',
+    '--label', 'com.grokbot.kind=egress-proxy',
+    '--label', `com.grokbot.desktop-id=${record.id}`,
+    '--label', `com.grokbot.agent-id=${record.agentId}`,
+    '--label', `com.grokbot.egress-policy-sha256=${egressPolicyFingerprint(policy)}`,
+    '--restart', 'unless-stopped',
+    '--user', '10001:10001',
+    '--read-only',
+    '--tmpfs', '/tmp:rw,nosuid,nodev,uid=10001,gid=10001,mode=1777,size=16m',
+    '--memory', '128m',
+    '--cpus', '0.5',
+    '--pids-limit', '64',
+    '--cap-drop', 'ALL',
+    '--security-opt', 'no-new-privileges:true',
+    '--env', 'GROKBOT_EGRESS_POLICY=' + JSON.stringify(policy),
+    '--entrypoint', '/usr/bin/node',
+    record.image,
+    '/usr/local/bin/grokbot-egress-proxy.mjs'
   ];
 }
 
@@ -305,14 +353,14 @@ export async function createDesktopManager(options = {}) {
   async function persist() {
     await fs.mkdir(dataDir, { recursive: true });
     const temp = `${storePath}.${process.pid}.tmp`;
-    await fs.writeFile(temp, JSON.stringify({ version: 1, desktops: records }, null, 2), { mode: 0o600 });
+    await fs.writeFile(temp, JSON.stringify({ version: 2, desktops: records }, null, 2), { mode: 0o600 });
     await fs.rename(temp, storePath);
   }
 
   await fs.mkdir(dataDir, { recursive: true });
   try {
     const saved = JSON.parse(await fs.readFile(storePath, 'utf8'));
-    if (saved?.version === 1 && Array.isArray(saved.desktops)) {
+    if ((saved?.version === 1 || saved?.version === 2) && Array.isArray(saved.desktops)) {
       const seenIds = new Set();
       const seenAgents = new Set();
       const seenPorts = new Set();
@@ -321,6 +369,9 @@ export async function createDesktopManager(options = {}) {
             r.container !== dockerName(r.id, 'desktop') ||
             r.network !== dockerName(r.id, 'net') ||
             r.volume !== dockerName(r.id, 'home') ||
+            (r.egressIsolation === EGRESS_ISOLATION_VERSION &&
+              (r.egressProxy !== dockerName(r.id, 'proxy') ||
+               r.egressNetwork !== dockerName(r.id, 'egress'))) ||
             !Number.isInteger(r.viewerPort) || r.viewerPort < portStart || r.viewerPort > portEnd ||
             r.browserPort !== r.viewerPort + 10_000 || r.browserPort > 65535 ||
             r.image !== image || typeof r.createdAt !== 'string' ||
@@ -332,10 +383,156 @@ export async function createDesktopManager(options = {}) {
         seenAgents.add(r.agentId);
         seenPorts.add(r.viewerPort);
         return true;
-      }).map((r) => ({ ...r, status: 'unknown' }));
+      }).map((r) => ({
+        ...r,
+        egressProxy: r.egressProxy ?? dockerName(r.id, 'proxy'),
+        egressNetwork: r.egressNetwork ?? dockerName(r.id, 'egress'),
+        egressPolicy: normalizeEgressPolicy(r.egressPolicy ?? []),
+        egressIsolation: r.egressIsolation ?? 0,
+        status: r.egressIsolation === EGRESS_ISOLATION_VERSION ? 'unknown' : 'egress-migration-required'
+      }));
     }
   } catch (error) {
     if (error?.code !== 'ENOENT') throw new Error(`Cannot read desktop state file: ${error.message}`);
+  }
+
+  async function waitForEgressProxy(record) {
+    const check = "fetch('http://127.0.0.1:3128/health').then(async r=>{const j=await r.json();if(!r.ok||j.ok!==true)process.exit(1)}).catch(()=>process.exit(1))";
+    await docker(['container', 'exec', record.egressProxy, '/usr/bin/node', '-e', check], 10_000);
+  }
+
+  async function createEgressProxy(record) {
+    await docker(buildEgressProxyRunArgs(record), 60_000);
+    try {
+      await docker(['network', 'connect', '--alias', EGRESS_PROXY_ALIAS, record.network, record.egressProxy], 30_000);
+      await waitForEgressProxy(record);
+    } catch (error) {
+      await docker(['container', 'rm', '--force', record.egressProxy], 30_000).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function inspectManagedNetwork(name) {
+    let result;
+    try {
+      result = await docker([
+        'network', 'inspect', '--format',
+        '{{index .Labels "com.grokbot.managed"}}|{{index .Labels "com.grokbot.agent-id"}}|{{index .Labels "com.grokbot.desktop-id"}}|{{.Internal}}',
+        name
+      ], 15_000);
+    } catch (error) {
+      if (notFoundError(error)) return null;
+      throw error;
+    }
+    const [managed, agentId, desktopId, internal] = result.stdout.trim().split('|');
+    if (managed !== 'true' || !['true', 'false'].includes(internal)) {
+      throw new Error('Docker network ownership metadata does not match the manager');
+    }
+    return { agentId: agentId === '<no value>' ? '' : agentId,
+      desktopId: desktopId === '<no value>' ? '' : desktopId,
+      internal: internal === 'true' };
+  }
+
+  async function ensureEgressProxy(record) {
+    let inspect = '';
+    try {
+      const result = await docker([
+        'container', 'inspect', '--format',
+        '{{.State.Running}}|{{index .Config.Labels "com.grokbot.egress-policy-sha256"}}|' +
+          '{{index .Config.Labels "com.grokbot.desktop-id"}}|{{index .Config.Labels "com.grokbot.agent-id"}}',
+        record.egressProxy
+      ], 15_000);
+      inspect = result.stdout.trim();
+    } catch (error) {
+      if (!notFoundError(error)) throw error;
+    }
+    const [running, fingerprint, desktopId, agentId] = inspect.split('|');
+    const expected = egressPolicyFingerprint(record);
+    if (inspect && (fingerprint !== expected || desktopId !== record.id || agentId !== record.agentId)) {
+      await docker(['container', 'rm', '--force', record.egressProxy], 30_000).catch((error) => {
+        if (!notFoundError(error)) throw error;
+      });
+      await createEgressProxy(record);
+      return;
+    }
+    if (!inspect) {
+      await createEgressProxy(record);
+      return;
+    }
+    if (running !== 'true') await docker(['container', 'start', record.egressProxy], 30_000);
+    // Safe to call repeatedly; Docker reports a duplicate endpoint if it is
+    // already attached, while a missing endpoint is restored after a crash.
+    await docker(['network', 'connect', '--alias', EGRESS_PROXY_ALIAS,
+      record.network, record.egressProxy], 30_000).catch((error) => {
+      if (!/already exists|endpoint.*exists/i.test(String(error?.message ?? error))) throw error;
+    });
+    await waitForEgressProxy(record);
+  }
+
+  async function migrateLegacyDesktop(record) {
+    // Old manager state used a public bridge. Stop and replace that container
+    // before enabling it again; its persistent volume is deliberately retained.
+    try { await docker(['container', 'stop', '--time', '2', record.container], 15_000); }
+    catch (error) {
+      if (!notFoundError(error) && !/not running|is not running/i.test(String(error?.message ?? error))) throw error;
+    }
+    await docker(['container', 'rm', '--force', record.container], 30_000).catch((error) => {
+      if (!notFoundError(error)) throw error;
+    });
+    const priorNetwork = await inspectManagedNetwork(record.network);
+    if (priorNetwork && !(priorNetwork.agentId === record.agentId && priorNetwork.internal)) {
+      // The pre-policy manager created a normal bridge with only its generic
+      // managed label. Any other identity is foreign and must not be replaced.
+      if (priorNetwork.agentId !== '' || priorNetwork.desktopId !== '' || priorNetwork.internal) {
+        throw new Error('Existing desktop network is not the expected legacy GrokBot bridge');
+      }
+      await docker(['network', 'rm', record.network], 30_000);
+    }
+    const isolatedNetwork = await inspectManagedNetwork(record.network);
+    if (!isolatedNetwork) {
+      await docker([
+        'network', 'create', '--driver', 'bridge', '--internal',
+        '--label', 'com.grokbot.managed=true',
+        '--label', `com.grokbot.agent-id=${record.agentId}`,
+        record.network
+      ], 60_000);
+    } else if (isolatedNetwork.agentId !== record.agentId || !isolatedNetwork.internal) {
+      throw new Error('Existing desktop network failed isolated-network verification');
+    }
+    const egressNetwork = await inspectManagedNetwork(record.egressNetwork);
+    if (!egressNetwork) {
+      await docker([
+        'network', 'create', '--driver', 'bridge',
+        '--label', 'com.grokbot.managed=true',
+        '--label', 'com.grokbot.kind=egress',
+        '--label', `com.grokbot.desktop-id=${record.id}`,
+        record.egressNetwork
+      ], 60_000);
+    } else if (egressNetwork.desktopId !== record.id || egressNetwork.internal) {
+      throw new Error('Existing egress network failed manager ownership verification');
+    }
+    await createEgressProxy(record);
+    await docker(buildRunArgs(record), 180_000);
+    record.egressIsolation = EGRESS_ISOLATION_VERSION;
+    record.status = 'running';
+    await persist();
+    return safeRecord(record);
+  }
+
+  // Legacy v1 records are stopped immediately. They may be restarted only
+  // after their public bridge is replaced with an internal network.
+  for (const record of records.filter((item) => item.egressIsolation !== EGRESS_ISOLATION_VERSION)) {
+    try {
+      await docker(['container', 'stop', '--time', '2', record.container], 15_000);
+      record.status = 'egress-migration-required';
+      await persist();
+    } catch (error) {
+      if (!notFoundError(error) && !/not running|is not running/i.test(String(error?.message ?? error))) {
+        throw new Error('Could not stop legacy desktop before network isolation migration: ' + String(error?.message ?? error).slice(0, 500));
+      }
+      record.status = 'egress-migration-required';
+      await persist();
+    }
   }
 
   function findPort() {
@@ -357,6 +554,10 @@ export async function createDesktopManager(options = {}) {
       agentId,
       container: dockerName(id, 'desktop'),
       network: dockerName(id, 'net'),
+      egressNetwork: dockerName(id, 'egress'),
+      egressProxy: dockerName(id, 'proxy'),
+      egressPolicy: [],
+      egressIsolation: EGRESS_ISOLATION_VERSION,
       volume: dockerName(id, 'home'),
       viewerPort,
       browserPort: viewerPort + 10_000,
@@ -365,10 +566,25 @@ export async function createDesktopManager(options = {}) {
       createdAt: new Date().toISOString()
     };
     let networkCreated = false;
+    let egressNetworkCreated = false;
+    let proxyCreated = false;
     let volumeCreated = false;
     try {
-      await docker(['network', 'create', '--driver', 'bridge', '--label', 'com.grokbot.managed=true', record.network], 60_000);
+      await docker([
+        'network', 'create', '--driver', 'bridge', '--internal',
+        '--label', 'com.grokbot.managed=true',
+        '--label', `com.grokbot.agent-id=${record.agentId}`,
+        record.network
+      ], 60_000);
       networkCreated = true;
+      await docker([
+        'network', 'create', '--driver', 'bridge',
+        '--label', 'com.grokbot.managed=true',
+        '--label', 'com.grokbot.kind=egress',
+        '--label', `com.grokbot.desktop-id=${record.id}`,
+        record.egressNetwork
+      ], 60_000);
+      egressNetworkCreated = true;
       await docker([
         'volume', 'create',
         '--label', 'com.grokbot.managed=true',
@@ -384,6 +600,8 @@ export async function createDesktopManager(options = {}) {
           archivePath: restoreArchivePath
         });
       }
+      await createEgressProxy(record);
+      proxyCreated = true;
       await docker(buildRunArgs(record), 180_000);
       record.status = 'running';
       records.push(record);
@@ -396,7 +614,9 @@ export async function createDesktopManager(options = {}) {
       return safeRecord(record);
     } catch (error) {
       try { await docker(['container', 'rm', '--force', record.container], 30_000); } catch {}
+      if (proxyCreated) try { await docker(['container', 'rm', '--force', record.egressProxy], 30_000); } catch {}
       if (networkCreated) try { await docker(['network', 'rm', record.network], 30_000); } catch {}
+      if (egressNetworkCreated) try { await docker(['network', 'rm', record.egressNetwork], 30_000); } catch {}
       if (volumeCreated) try { await docker(['volume', 'rm', record.volume], 30_000); } catch {}
       throw new HttpError(502, `Could not create desktop: ${String(error?.message ?? error).slice(0, 1000)}`);
     }
@@ -412,6 +632,8 @@ export async function createDesktopManager(options = {}) {
   async function startDesktop(id) {
     const record = findDesktop(id);
     try {
+      if (record.egressIsolation !== EGRESS_ISOLATION_VERSION) return await migrateLegacyDesktop(record);
+      await ensureEgressProxy(record);
       await docker(['container', 'start', record.container], 60_000);
       record.status = 'running';
       await persist();
@@ -436,6 +658,8 @@ export async function createDesktopManager(options = {}) {
   async function restartDesktop(id) {
     const record = findDesktop(id);
     try {
+      if (record.egressIsolation !== EGRESS_ISOLATION_VERSION) return await migrateLegacyDesktop(record);
+      await ensureEgressProxy(record);
       await docker(['container', 'restart', '--time', '10', record.container], 60_000);
       record.status = 'running';
       await persist();
@@ -450,7 +674,9 @@ export async function createDesktopManager(options = {}) {
     const cleanupErrors = [];
     for (const args of [
       ['container', 'rm', '--force', record.container],
+      ['container', 'rm', '--force', record.egressProxy],
       ['network', 'rm', record.network],
+      ['network', 'rm', record.egressNetwork],
       ['volume', 'rm', record.volume]
     ]) {
       try {
@@ -607,7 +833,7 @@ export async function createDesktopManager(options = {}) {
         if (!allowedOrigins.has(origin)) throw new HttpError(403, 'Origin is not allowed');
         response.setHeader('access-control-allow-origin', origin);
         response.setHeader('vary', 'Origin');
-        response.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
+        response.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
         response.setHeader('access-control-allow-headers', 'Authorization, Content-Type, X-GrokBot-Agent');
         response.setHeader('access-control-max-age', '600');
         if (request.method === 'OPTIONS') {
@@ -657,6 +883,50 @@ export async function createDesktopManager(options = {}) {
         }
         const created = await exclusive(() => createDesktop(body.agentId));
         return sendJson(response, 201, created);
+      }
+
+      const egressMatch = url.pathname.match(/^\/desktops\/([^/]+)\/egress-policy$/);
+      if (egressMatch && (request.method === 'GET' || request.method === 'PUT')) {
+        const record = findDesktop(decodeURIComponent(egressMatch[1]));
+        if (record.egressIsolation !== EGRESS_ISOLATION_VERSION) {
+          throw new HttpError(409, 'Desktop must be restarted to migrate to isolated egress before configuring its allowlist');
+        }
+        if (request.method === 'GET') return sendJson(response, 200, {
+          agentId: record.agentId, allowlist: normalizeEgressPolicy(record.egressPolicy ?? [])
+        });
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            Object.keys(body).length !== 1 || !Array.isArray(body.allowlist)) {
+          throw new HttpError(400, 'Expected JSON body containing only an allowlist array');
+        }
+        const nextPolicy = normalizeEgressPolicy(body.allowlist);
+        return sendJson(response, 200, await exclusive(async () => {
+          const previous = record.egressPolicy;
+          await docker(['container', 'stop', '--time', '2', record.egressProxy], 15_000).catch((error) => {
+            if (!notFoundError(error) && !/not running|is not running/i.test(String(error?.message ?? error))) throw error;
+          });
+          await docker(['container', 'rm', '--force', record.egressProxy], 30_000).catch((error) => {
+            if (!notFoundError(error)) throw error;
+          });
+          record.egressPolicy = nextPolicy;
+          try {
+            await createEgressProxy(record);
+            await persist();
+          } catch (error) {
+            await docker(['container', 'rm', '--force', record.egressProxy], 30_000).catch(() => {});
+            record.egressPolicy = previous;
+            try { await createEgressProxy(record); }
+            catch (rollbackError) {
+              record.status = 'egress-failed-closed';
+              await persist().catch(() => {});
+              throw new HttpError(502, 'Egress policy update failed and proxy rollback failed closed: ' +
+                String(rollbackError?.message ?? rollbackError).slice(0, 400));
+            }
+            throw new HttpError(502, 'Egress policy update failed; previous allowlist was restored: ' +
+              String(error?.message ?? error).slice(0, 400));
+          }
+          return { agentId: record.agentId, allowlist: nextPolicy };
+        }));
       }
 
       const match = url.pathname.match(/^\/desktops\/([^/]+)(?:\/(start|stop|restart|screenshot|actions\/click|actions\/double-click|actions\/move|actions\/type|actions\/key|actions\/scroll))?$/);
