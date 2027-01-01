@@ -13,7 +13,34 @@ const BACKUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const DESKTOP_ID = /^[0-9a-f-]{36}$/i;
 const VOLUME_NAME = /^grokbot-[a-f0-9]{16}-home$/;
-const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
+function isValidDockerImageReference(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 255 ||
+      /[^A-Za-z0-9._/@:-]/.test(value)) return false;
+  const pieces = value.split('@');
+  if (pieces.length > 2) return false;
+  if (pieces.length === 2 && !/^sha256:[a-f0-9]{64}$/.test(pieces[1])) return false;
+  const reference = pieces[0];
+  const segments = reference.split('/');
+  if (segments.some((segment) => !segment)) return false;
+  const finalSegment = segments.pop();
+  const colon = finalSegment.lastIndexOf(':');
+  let finalName = finalSegment;
+  if (colon !== -1) {
+    const tag = finalSegment.slice(colon + 1);
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag)) return false;
+    finalName = finalSegment.slice(0, colon);
+  }
+  const component = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+  if (!component.test(finalName) || segments.some((segment) => !component.test(segment))) return false;
+  if (segments.length > 0 && (segments[0].includes('.') || segments[0].includes(':') || segments[0] === 'localhost')) {
+    if (!/^[a-z0-9.-]+(?::[0-9]{1,5})?$/.test(segments[0])) return false;
+    const port = segments[0].includes(':') ? Number(segments[0].split(':').at(-1)) : null;
+    if (port !== null && (port < 1 || port > 65535)) return false;
+  }
+  return true;
+}
+
+
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_ARCHIVE_BYTES = 16 * 1024 * 1024 * 1024;
 
@@ -92,7 +119,10 @@ async function spawnDockerOutput({ dockerExecutable = 'docker', args, destinatio
     const exit = await exited;
     if (exit.code !== 0) {
       throw new VolumeBackupError('VOLUME_BACKUP_EXPORT_FAILED',
-        'Docker volume export helper failed: ' + (stderr.trim() || ('exit ' + exit.code + (exit.signal ? ' (' + exit.signal + ')' : ''))).slice(0, 1000));
+        'Docker volume export helper failed: ' +
+        (stderr.trim() || ('exit ' + exit.code + (exit.signal ? ' (' + exit.signal + ')' : ''))).slice(0, 700) +
+        '; docker executable=' + dockerExecutable +
+        '; docker argv=' + JSON.stringify(args).slice(0, 1800));
     }
     await output.sync();
     return { bytes, sha256: hash.digest('hex') };
@@ -110,36 +140,42 @@ async function spawnDockerOutput({ dockerExecutable = 'docker', args, destinatio
   }
 }
 
-function helperArgs({ image, volume, operation }) {
-  if (!['backup', 'restore'].includes(operation) ||
-      !IMAGE_NAME.test(image ?? '') || !VOLUME_NAME.test(volume ?? '')) {
-    throw new VolumeBackupError('VOLUME_BACKUP_INVALID_SOURCE', 'Only a configured image and manager-generated home volumes may be passed to the helper');
+export function buildVolumeHelperArgs({ image, volume, operation }) {
+  if (!isValidDockerImageReference(image)) {
+    throw new VolumeBackupError('VOLUME_BACKUP_INVALID_IMAGE', 'Configured Docker image reference is invalid');
   }
+  if (typeof volume !== 'string' || !VOLUME_NAME.test(volume)) {
+    throw new VolumeBackupError('VOLUME_BACKUP_INVALID_VOLUME', 'Docker volume name is not a manager-generated GrokBot home volume');
+  }
+  if (!['backup', 'restore'].includes(operation)) {
+    throw new VolumeBackupError('VOLUME_BACKUP_INVALID_OPERATION', 'Docker volume helper operation must be backup or restore');
+  }
+  const target = operation === 'backup' ? '/source' : '/target';
   const args = [
     'run', '--rm',
-    ...(operation === 'restore' ? ['-i'] : []),
-    '--network', 'none',
+    ...(operation === 'restore' ? ['--interactive'] : []),
+    '--network=none',
     '--read-only',
-    '--memory', '512m',
-    '--cpus', '1',
-    '--pids-limit', '64',
-    '--shm-size', '16m',
-    '--user', '0:0',
-    '--cap-drop', 'ALL',
-    ...(operation === 'backup' ? ['--cap-add', 'DAC_READ_SEARCH'] : [
-      '--cap-add', 'CHOWN',
-      '--cap-add', 'DAC_OVERRIDE',
-      '--cap-add', 'FOWNER'
+    '--memory=512m',
+    '--cpus=1',
+    '--pids-limit=64',
+    '--shm-size=16m',
+    '--user=0:0',
+    '--cap-drop=ALL',
+    ...(operation === 'backup' ? ['--cap-add=DAC_READ_SEARCH'] : [
+      '--cap-add=CHOWN', '--cap-add=DAC_OVERRIDE', '--cap-add=FOWNER'
     ]),
-    '--security-opt', 'no-new-privileges:true',
-    '--mount', `type=volume,src=${volume},dst=${operation === 'backup' ? '/source' : '/target'}`,
+    '--security-opt=no-new-privileges:true',
+    '--volume', `${volume}:${target}${operation === 'backup' ? ':ro' : ''}`,
     '--entrypoint', '/usr/local/bin/grokbot-volume',
     image,
     operation
   ];
-  if (operation === 'backup') {
-    const mountIndex = args.indexOf('--mount');
-    args[mountIndex] = `type=volume,src=${volume},dst=/source,readonly`;
+  const imageIndex = args.indexOf(image);
+  if (imageIndex < 2 || args[imageIndex - 2] !== '--entrypoint' ||
+      args[imageIndex - 1] !== '/usr/local/bin/grokbot-volume' ||
+      args[imageIndex + 1] !== operation || imageIndex !== args.length - 2) {
+    throw new VolumeBackupError('VOLUME_BACKUP_COMMAND_INVALID', 'Docker helper arguments do not have a valid IMAGE COMMAND ordering');
   }
   return args;
 }
@@ -148,7 +184,7 @@ export async function exportDockerVolume({
   dockerExecutable = 'docker', image, volume, destination,
   maxArchiveBytes = DEFAULT_MAX_ARCHIVE_BYTES, timeoutMs
 }) {
-  const args = helperArgs({ image, volume, operation: 'backup' });
+  const args = buildVolumeHelperArgs({ image, volume, operation: 'backup' });
   const parent = path.dirname(path.resolve(destination));
   await ensureRealDirectory(parent, 'VOLUME_BACKUP_PATH_UNSAFE');
   return spawnDockerOutput({
@@ -160,7 +196,7 @@ export async function exportDockerVolume({
 export async function restoreDockerVolume({
   dockerExecutable = 'docker', image, volume, archivePath, timeoutMs
 }) {
-  const args = helperArgs({ image, volume, operation: 'restore' });
+  const args = buildVolumeHelperArgs({ image, volume, operation: 'restore' });
   const absolute = path.resolve(archivePath);
   const before = await lstat(absolute);
   if (!before.isFile() || before.isSymbolicLink() || before.nlink > 1) {
@@ -244,7 +280,7 @@ function normalizeVolumeMetadata(info, record) {
 function validateManifest(manifest, backupId) {
   if (!manifest || manifest.format !== FORMAT || manifest.version !== VERSION ||
       manifest.backupId !== backupId || !Number.isFinite(Date.parse(manifest.createdAt)) ||
-      typeof manifest.image !== 'string' || !IMAGE_NAME.test(manifest.image) ||
+      !isValidDockerImageReference(manifest.image) ||
       !Array.isArray(manifest.volumes) || manifest.volumes.length < 1 || manifest.volumes.length > 256) {
     throw new VolumeBackupError('VOLUME_BACKUP_MANIFEST_INVALID', 'Volume backup manifest format or metadata is invalid');
   }
@@ -379,7 +415,7 @@ export async function createVolumeBackupSet({
 }) {
   if (!Array.isArray(records) || records.length < 1 || records.length > 256 ||
       typeof inspectVolume !== 'function' || typeof exportVolume !== 'function' ||
-      !IMAGE_NAME.test(image ?? '')) {
+      !isValidDockerImageReference(image)) {
     throw new VolumeBackupError('VOLUME_BACKUP_INVALID_REQUEST', 'A bounded desktop list, configured image, and Docker volume callbacks are required');
   }
   const seenAgents = new Set();

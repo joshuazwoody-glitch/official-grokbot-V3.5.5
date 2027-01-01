@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  createVolumeBackupSet, verifyVolumeBackupSet, restoreDockerVolume
+  createVolumeBackupSet, verifyVolumeBackupSet, restoreDockerVolume, buildVolumeHelperArgs
 } from '../src/volume-backup.mjs';
 
 const RECORD = {
@@ -157,4 +157,42 @@ test('volume backup manifest rejects traversal and archive symlinks', async (t) 
     () => verifyVolumeBackupSet(backupRoot, made.backupId),
     { code: 'VOLUME_BACKUP_ARCHIVE_UNSAFE' }
   );
+});
+\n
+test('Docker volume helper argv keeps validated image, command and volume mount as distinct ordered arguments', () => {
+  const volume = 'grokbot-0123456789abcdef-home';
+  const backup = buildVolumeHelperArgs({
+    image: 'grokbot-desktop:dev', volume, operation: 'backup'
+  });
+  assert.equal(backup[0], 'run');
+  assert.equal(backup.includes('--network=none'), true);
+  assert.equal(backup.includes('--volume'), true);
+  const volumeFlagIndex = backup.indexOf('--volume');
+  assert.equal(backup[volumeFlagIndex + 1], volume + ':/source:ro');
+  const imageIndex = backup.indexOf('grokbot-desktop:dev');
+  assert.equal(imageIndex, backup.length - 2);
+  assert.equal(backup[imageIndex + 1], 'backup');
+  assert.equal(backup[imageIndex - 2], '--entrypoint');
+  assert.equal(backup[imageIndex - 1], '/usr/local/bin/grokbot-volume');
+
+  const restore = buildVolumeHelperArgs({
+    image: 'ghcr.io/example/grokbot-desktop:2027.01',
+    volume, operation: 'restore'
+  });
+  const restoreImageIndex = restore.indexOf('ghcr.io/example/grokbot-desktop:2027.01');
+  assert.equal(restoreImageIndex, restore.length - 2);
+  assert.equal(restore[restoreImageIndex + 1], 'restore');
+  assert.ok(restore.includes('--interactive'));
+  const restoreVolumeFlagIndex = restore.indexOf('--volume');
+  assert.equal(restore[restoreVolumeFlagIndex + 1], volume + ':/target');
+
+  assert.throws(() => buildVolumeHelperArgs({
+    image: 'grokbot-desktop:dev;whoami', volume, operation: 'backup'
+  }), { code: 'VOLUME_BACKUP_INVALID_IMAGE' });
+  assert.throws(() => buildVolumeHelperArgs({
+    image: 'BadCase:tag', volume, operation: 'backup'
+  }), { code: 'VOLUME_BACKUP_INVALID_IMAGE' });
+  assert.throws(() => buildVolumeHelperArgs({
+    image: 'grokbot-desktop:dev', volume: 'other-volume', operation: 'backup'
+  }), { code: 'VOLUME_BACKUP_INVALID_VOLUME' });
 });

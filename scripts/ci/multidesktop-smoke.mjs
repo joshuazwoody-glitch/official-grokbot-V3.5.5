@@ -101,6 +101,15 @@ async function readTextAt(baseUrl, desktop, agentId, filePath) {
   return Buffer.from(value.content, 'base64').toString('utf8');
 }
 
+async function readWorkspaceMetadata(desktop) {
+  const value = await dockerJson([
+    'container', 'exec', '--user', '0:0', desktop.container,
+    '/usr/bin/stat', '-c', '%u:%g:%a:%s',
+    '/home/grokbot/workspace/multi-container-proof.txt'
+  ]);
+  return value.trim();
+}
+
 async function readText(desktop, agentId, filePath) {
   return readTextAt(base, desktop, agentId, filePath);
 }
@@ -138,6 +147,10 @@ try {
 
   assert.equal(await readText(coordinator, 'multi-coordinator', 'multi-container-proof.txt'), coordinatorText);
   assert.equal(await readText(specialist, 'multi-specialist', 'multi-container-proof.txt'), specialistText);
+  const coordinatorMetadata = await readWorkspaceMetadata(coordinator);
+  const specialistMetadata = await readWorkspaceMetadata(specialist);
+  assert.match(coordinatorMetadata, /^10001:10001:600:/);
+  assert.match(specialistMetadata, /^10001:10001:600:/);
   assert.notEqual(coordinatorText, specialistText);
 
   const crossAgent = await fileOperation(coordinator, 'multi-specialist', 'write',
@@ -195,6 +208,8 @@ try {
   assert.notEqual(specialist.volume, originalSpecialistVolume);
   assert.equal(await readText(specialist, 'multi-specialist', 'multi-container-proof.txt'), specialistText);
   assert.equal(await readText(coordinator, 'multi-coordinator', 'multi-container-proof.txt'), coordinatorText);
+  assert.equal(await readWorkspaceMetadata(specialist), specialistMetadata,
+    'individual restore must preserve UID, GID, mode and size');
 
   // Restore the complete two-agent set into a second, clean manager state root.
   // This exercises a new Docker volume/network/container mapping for every agent.
@@ -227,6 +242,10 @@ try {
   assert.notEqual(restoredSpecialist.volume, specialist.volume);
   assert.equal(await readTextAt(secondaryBase, restoredCoordinator, 'multi-coordinator', 'multi-container-proof.txt'), coordinatorText);
   assert.equal(await readTextAt(secondaryBase, restoredSpecialist, 'multi-specialist', 'multi-container-proof.txt'), specialistText);
+  assert.equal(await readWorkspaceMetadata(restoredCoordinator), coordinatorMetadata,
+    'full restore must preserve coordinator UID, GID, mode and size');
+  assert.equal(await readWorkspaceMetadata(restoredSpecialist), specialistMetadata,
+    'full restore must preserve specialist UID, GID, mode and size');
   await Promise.all([inspectDesktop(restoredCoordinator), inspectDesktop(restoredSpecialist)]);
 
   // Simulate a real container crash, then recover via the same authenticated

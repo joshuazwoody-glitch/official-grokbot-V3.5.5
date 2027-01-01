@@ -37,6 +37,28 @@ The tool backs up exactly the directory passed as its source. Include the config
 
 Provider API keys held only in environment variables or an external secret manager are not copied. The backup tool copies files beneath the exact source directory byte-for-byte; it does not scan arbitrary configuration files for secrets or redact their contents. Do not place raw API keys, .env files, private keys or other credentials under the selected data directory unless you deliberately intend to back them up. Preserve external secret-store configuration separately using the provider's secure procedure. Backup folders may contain private conversations, source code and tool outputs; keep them on an access-controlled disk and encrypt the backup volume or archive with an independently managed key.
 
+### Docker volume backup operations
+
+The volume routes are available only on the authenticated, loopback-bound desktop manager. Example commands:
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:GROKBOT_DESKTOP_TOKEN" }
+
+# List verified volume backup sets.
+Invoke-RestMethod -Method Get -Uri 'http://127.0.0.1:8890/backups' -Headers $headers
+
+# Snapshot every registered desktop at one quiescent point.
+$all = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8890/backups' -Headers $headers -ContentType 'application/json' -Body '{"scope":"all"}'
+
+# Snapshot one agent only.
+$one = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8890/backups' -Headers $headers -ContentType 'application/json' -Body '{"agentId":"agent-123"}'
+
+# Restore one agent or all agents into a clean manager state.
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8890/backups/$($all.backupId)/restore" -Headers $headers -ContentType 'application/json' -Body '{"agentId":"agent-123"}'
+```
+
+The restore API never merges with an existing desktop or replaces an existing agent home. A multi-agent restore that fails removes only newly created resources from that restore; existing desktops and volumes remain unchanged. If cleanup itself fails, the manager reports rollback issues and the operator must inspect the new resources before retrying.
+
 ## Recovery guarantees and boundaries
 
 - Interrupted staging directories with a valid manifest can be published by `recover-incomplete`; incomplete or modified staging directories are reported, not promoted.
@@ -53,3 +75,11 @@ Provider API keys held only in environment variables or an external secret manag
 - The manifest's per-file mode bits are verified alongside SHA-256 and size. POSIX mode tampering is tested; Windows ACLs have distinct semantics and are not claimed to be equivalent.
 - Symlinked parent directories cannot bypass backup/restore containment checks; tests cover physical aliases and creating new nested destination/restore parents.
 - Full cross-platform CI [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) passed, including backup tests on Linux and Windows.
+
+## Docker named-volume integrity and current acceptance
+
+The Docker helper archive rejects source symlinks, hard-linked files, sockets, devices, FIFOs, path changes during read, and oversized snapshots. Restore rejects absolute paths, `..` traversal, duplicate paths, symlinks, hard links, and special archive entries; it writes with exclusive no-follow file creation into a newly created empty volume. The outer archive file is checked for symlinks and hard links and verified against SHA-256 before it is streamed to Docker.
+
+The integration acceptance script is `scripts/ci/multidesktop-smoke.mjs`; it exercises individual and complete backup sets, deletion followed by individual restore, full restore through a second clean manager, workspace-content checks, and container isolation. `scripts/ci/volume-archive-security-smoke.mjs` adds real Docker tests for source and archive links/traversal. The Docker image build and noVNC smoke are separate steps in the same Linux CI job. A milestone is not accepted until the complete Docker CI job passes.
+
+The archive uses gzip-compressed tar streams and a bounded 32 GiB unpacked limit / 16 GiB default archive limit per volume. Very large workspaces may require a future configurable streaming/storage policy. Ownership restoration uses additional capabilities only in the short-lived manager-created helper container; those capabilities are not granted to the agent container. The Docker daemon remains a trusted host boundary.
