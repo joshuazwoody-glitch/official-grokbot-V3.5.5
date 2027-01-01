@@ -862,3 +862,38 @@ test('durable messaging rejects spoofed senders, unregistered recipients and for
     taskId: 'owned-task', payload: { text: 'authorized reference' }
   }), { accepted: true, duplicate: false });
 });
+
+
+test('artifact storage rejects a symlinked directory before changing the target directory permissions', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-artifact-symlink-'));
+  const root = path.join(parent, 'store');
+  const outside = path.join(parent, 'outside');
+  await fs.mkdir(root, { mode: 0o700 });
+  await fs.mkdir(outside, { mode: 0o755 });
+  const outsideModeBefore = (await fs.stat(outside)).mode & 0o777;
+  const link = path.join(root, 'task-artifacts');
+  try {
+    await fs.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    await fs.rm(parent, { recursive: true, force: true });
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error?.code)) {
+      t.skip('symlink creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  const store = createSqliteAgentStore({ dataDir: root });
+  t.after(async () => {
+    await store.close();
+    await fs.rm(parent, { recursive: true, force: true });
+  });
+  await store.createTask({ agentId: 'artifact-owner', taskId: 'symlink-task', input: 'write artifact' });
+  await assert.rejects(
+    () => store.putTaskArtifact('artifact-owner', 'symlink-task', 'proof.txt', 'must not write'),
+    { code: 'ARTIFACT_STORE_UNSAFE' }
+  );
+  const outsideModeAfter = (await fs.stat(outside)).mode & 0o777;
+  assert.equal(outsideModeAfter, outsideModeBefore);
+  assert.equal((await fs.lstat(link)).isSymbolicLink(), true);
+  assert.deepEqual(await fs.readdir(outside), []);
+});

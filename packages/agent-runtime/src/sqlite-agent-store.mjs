@@ -1035,10 +1035,32 @@ export function createSqliteAgentStore(options = {}) {
 
   async function ensureTaskArtifactDirectory() {
     await mkdir(taskArtifactsDir, { recursive: true, mode: 0o700 });
-    await chmod(taskArtifactsDir, 0o700);
-    const stat = await lstat(taskArtifactsDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    const before = await lstat(taskArtifactsDir);
+    if (!before.isDirectory() || before.isSymbolicLink()) {
       throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory must be a real directory, not a symbolic link');
+    }
+    let handle;
+    try {
+      handle = await open(
+        taskArtifactsDir,
+        fsConstants.O_RDONLY |
+          (fsConstants.O_DIRECTORY ?? 0) |
+          (fsConstants.O_NOFOLLOW ?? 0)
+      );
+      const opened = await handle.stat();
+      if (!opened.isDirectory() ||
+          opened.dev !== before.dev ||
+          (before.ino !== 0 && opened.ino !== 0 && opened.ino !== before.ino)) {
+        throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory changed during secure open');
+      }
+      // Change mode on the verified open directory handle. A path swap after
+      // open cannot redirect this chmod to a symlink target elsewhere.
+      await handle.chmod(0o700);
+    } catch (error) {
+      if (error instanceof AgentStoreError) throw error;
+      throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory could not be opened without following links');
+    } finally {
+      await handle?.close().catch(() => {});
     }
   }
   function artifactBuffer(content) {
