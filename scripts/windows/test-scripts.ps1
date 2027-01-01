@@ -28,7 +28,7 @@ if ($preflight -notmatch 'Start-Process.*-Verb RunAs') { throw 'WSL setup must r
 $installer = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -Raw
 if ($installer -notmatch 'preflight.ps1' -or $installer -notmatch 'OSType' -or $installer -notmatch 'npm') { throw 'Installer must run host preflight and verify Linux Docker plus npm.' }
 if ($installer -notmatch 'Docker Desktop.exe' -or $installer -notmatch 'Docker.DockerDesktop' -or $installer -notmatch 'resources\\bin') { throw 'Installer must detect/install Docker Desktop itself and prioritize its Docker CLI.' }
-if ($installer -notmatch "PATH = 'C:\\\\Program Files\\\\nodejs;") { throw 'Installer must prioritize the installed supported Node.js before checking the runtime version.' }
+if (-not $installer.Contains("PATH = 'C:\Program Files\nodejs;")) { throw 'Installer must prioritize the installed supported Node.js before checking the runtime version.' }
 if ($installer -notmatch 'GROKBOT_DESKTOP_TOKEN' -or $installer -notmatch 'GROKBOT_RUNTIME_TOKEN') {
   throw 'Installer must initialize separate desktop and runtime bearer secrets.'
 }
