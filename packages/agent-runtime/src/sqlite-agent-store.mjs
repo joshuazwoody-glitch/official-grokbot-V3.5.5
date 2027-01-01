@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, open, readFile, readdir } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, readdir, unlink } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { AgentStoreError } from './agent-store.mjs';
@@ -1037,6 +1037,9 @@ export function createSqliteAgentStore(options = {}) {
       try {
         await handle.writeFile(bytes);
         await handle.sync();
+      } catch (error) {
+        await unlink(target).catch(() => {});
+        throw error;
       } finally { await handle.close(); }
       await chmod(target, 0o600);
     } catch (error) {
@@ -1067,8 +1070,8 @@ export function createSqliteAgentStore(options = {}) {
       await handle?.close().catch(() => {});
     }
   }
-  async function putTaskArtifact(ownerAgentId, taskId, name, content, artifactOptions = {}) {
-    assertId(ownerAgentId, AGENT_ID, 'artifact owner agent ID');
+  async function putTaskArtifact(actorAgentId, taskId, name, content, artifactOptions = {}) {
+    assertId(actorAgentId, AGENT_ID, 'artifact actor agent ID');
     assertId(taskId, TASK_ID, 'artifact task ID');
     if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/.test(name)) {
       throw new AgentStoreError('INVALID_ARTIFACT_NAME', 'Artifact name must be a bounded safe identifier');
@@ -1083,54 +1086,66 @@ export function createSqliteAgentStore(options = {}) {
     if (bytes.length > maxTaskArtifactBytes) throw new AgentStoreError('ARTIFACT_TOO_LARGE', 'Task artifact exceeds the configured byte limit');
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const provenance = artifactOptions.provenance ?? {};
-    if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance) ||
-        Buffer.byteLength(JSON.stringify(redactSecrets(provenance)), 'utf8') > 16 * 1024) {
-      throw new AgentStoreError('INVALID_PROVENANCE', 'Artifact provenance must be a JSON object no larger than 16 KiB');
+    let cleanProvenance;
+    try {
+      if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) throw new TypeError('Expected object');
+      cleanProvenance = redactSecrets(provenance);
+      const provenanceText = JSON.stringify(cleanProvenance);
+      if (typeof provenanceText !== 'string' || Buffer.byteLength(provenanceText, 'utf8') > 16 * 1024) {
+        throw new TypeError('Provenance exceeds 16 KiB or is not JSON serializable');
+      }
+    } catch (error) {
+      throw new AgentStoreError('INVALID_PROVENANCE', String(error?.message ?? error).slice(0, 200));
     }
+    const db = await ready();
+    const ownedTask = db.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(actorAgentId, taskId);
+    if (!ownedTask) throw new AgentStoreError('TASK_NOT_FOUND', 'Artifact owner task does not exist');
     const provenanceJson = serialize(redactSecrets({
-      ...provenance, ownerAgentId, taskId,
-      createdBy: provenance.createdBy ?? ownerAgentId,
+      ...cleanProvenance, ownerAgentId: actorAgentId, taskId,
+      createdBy: actorAgentId,
       recordedAt: new Date(clock()).toISOString()
     }));
     await writeTaskArtifactBlob(bytes, sha256);
-    const db = await ready(), now = clock(), artifactId = randomUUID();
+    const now = clock(), artifactId = randomUUID();
     return db.transaction((tx) => {
-      const task = tx.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(ownerAgentId, taskId);
+      const task = tx.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(actorAgentId, taskId);
       if (!task) throw new AgentStoreError('TASK_NOT_FOUND', 'Artifact owner task does not exist');
       const version = (tx.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM task_artifacts WHERE owner_agent_id=? AND task_id=? AND name=?')
-        .get(ownerAgentId, taskId, name).version ?? 0) + 1;
+        .get(actorAgentId, taskId, name).version ?? 0) + 1;
       tx.prepare(`INSERT INTO task_artifacts(
         artifact_id, owner_agent_id, task_id, name, version, kind, sha256, byte_length,
         media_type, provenance_json, created_at
       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(artifactId, ownerAgentId, taskId, name, version, kind, sha256, bytes.length, mediaType, provenanceJson, now);
+        .run(artifactId, actorAgentId, taskId, name, version, kind, sha256, bytes.length, mediaType, provenanceJson, now);
       return decodeArtifact(tx.prepare('SELECT * FROM task_artifacts WHERE artifact_id=?').get(artifactId));
     });
   }
-  async function grantTaskContext(ownerAgentId, taskId, granteeAgentId) {
-    assertId(ownerAgentId, AGENT_ID, 'context owner agent ID');
+  async function grantTaskContext(actorAgentId, taskId, granteeAgentId) {
+    assertId(actorAgentId, AGENT_ID, 'context actor agent ID');
     assertId(taskId, TASK_ID, 'context task ID');
     assertId(granteeAgentId, AGENT_ID, 'context grantee agent ID');
-    if (ownerAgentId === granteeAgentId) return true;
+    if (actorAgentId === granteeAgentId) return true;
     const db = await ready(), now = clock();
     return db.transaction((tx) => {
-      const task = tx.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(ownerAgentId, taskId);
+      const task = tx.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(actorAgentId, taskId);
       if (!task) throw new AgentStoreError('TASK_NOT_FOUND', 'Context owner task does not exist');
       tx.prepare(`INSERT INTO task_context_grants(owner_agent_id, task_id, grantee_agent_id, granted_at, granted_by_agent_id)
         VALUES(?, ?, ?, ?, ?)
         ON CONFLICT(owner_agent_id, task_id, grantee_agent_id) DO NOTHING`)
-        .run(ownerAgentId, taskId, granteeAgentId, now, ownerAgentId);
+        .run(actorAgentId, taskId, granteeAgentId, now, actorAgentId);
       return true;
     });
   }
-  async function revokeTaskContext(ownerAgentId, taskId, granteeAgentId) {
-    assertId(ownerAgentId, AGENT_ID, 'context owner agent ID');
+  async function revokeTaskContext(actorAgentId, taskId, granteeAgentId) {
+    assertId(actorAgentId, AGENT_ID, 'context actor agent ID');
     assertId(taskId, TASK_ID, 'context task ID');
     assertId(granteeAgentId, AGENT_ID, 'context grantee agent ID');
     const db = await ready();
+    const owner = await db.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(actorAgentId, taskId);
+    if (!owner) throw new AgentStoreError('TASK_NOT_FOUND', 'Context owner task does not exist');
     return db.transaction((tx) => tx.prepare(
       'DELETE FROM task_context_grants WHERE owner_agent_id=? AND task_id=? AND grantee_agent_id=?'
-    ).run(ownerAgentId, taskId, granteeAgentId).changes === 1);
+    ).run(actorAgentId, taskId, granteeAgentId).changes === 1);
   }
   function assertTaskContextAccess(tx, requesterAgentId, ownerAgentId, taskId) {
     if (requesterAgentId === ownerAgentId) return;

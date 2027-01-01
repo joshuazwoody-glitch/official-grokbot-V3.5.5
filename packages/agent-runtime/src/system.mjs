@@ -690,27 +690,30 @@ export function createGrokBotSystem(options = {}) {
     listToolResults: (agentId, listOptions) => fileToolStore.listResults(agentId, listOptions),
     getToolResult: (agentId, traceId) => fileToolStore.getResult(agentId, traceId),
     readToolArtifact: (agentId, traceId) => fileToolStore.readArtifact(agentId, traceId),
-    putTaskArtifact: (ownerAgentId, taskId, name, content, artifactOptions) => {
+    putTaskArtifact: (actorAgentId, taskId, name, content, artifactOptions) => {
+      assertAgentId(actorAgentId);
       if (typeof agentStore.putTaskArtifact !== 'function') throw new Error('Shared task artifacts require the SQLite agent store');
-      return agentStore.putTaskArtifact(ownerAgentId, taskId, name, content, artifactOptions);
+      return agentStore.putTaskArtifact(actorAgentId, taskId, name, content, artifactOptions);
     },
-    putTaskContext: (ownerAgentId, taskId, name, content, provenance) => {
+    putTaskContext: (actorAgentId, taskId, name, content, provenance) => {
+      assertAgentId(actorAgentId);
       if (typeof agentStore.putTaskArtifact !== 'function') throw new Error('Shared task context requires the SQLite agent store');
-      return agentStore.putTaskArtifact(ownerAgentId, taskId, name, content, {
+      return agentStore.putTaskArtifact(actorAgentId, taskId, name, content, {
         kind: 'context', mediaType: 'text/plain', provenance
       });
     },
-    grantTaskContext: async (ownerAgentId, taskId, granteeAgentId) => {
-      assertAgentId(ownerAgentId); assertAgentId(granteeAgentId);
-      if (!await agentStore.getAgentConfig(ownerAgentId) || !await agentStore.getAgentConfig(granteeAgentId)) {
+    grantTaskContext: async (actorAgentId, taskId, granteeAgentId) => {
+      assertAgentId(actorAgentId); assertAgentId(granteeAgentId);
+      if (!await agentStore.getAgentConfig(actorAgentId) || !await agentStore.getAgentConfig(granteeAgentId)) {
         throw new Error('Both context owner and grantee must be registered agents');
       }
       if (typeof agentStore.grantTaskContext !== 'function') throw new Error('Shared task context requires the SQLite agent store');
-      return agentStore.grantTaskContext(ownerAgentId, taskId, granteeAgentId);
+      return agentStore.grantTaskContext(actorAgentId, taskId, granteeAgentId);
     },
-    revokeTaskContext: (ownerAgentId, taskId, granteeAgentId) => {
+    revokeTaskContext: (actorAgentId, taskId, granteeAgentId) => {
+      assertAgentId(actorAgentId);
       if (typeof agentStore.revokeTaskContext !== 'function') throw new Error('Shared task context requires the SQLite agent store');
-      return agentStore.revokeTaskContext(ownerAgentId, taskId, granteeAgentId);
+      return agentStore.revokeTaskContext(actorAgentId, taskId, granteeAgentId);
     },
     listTaskArtifacts: (requesterAgentId, ownerAgentId, taskId, listOptions) => {
       if (typeof agentStore.listTaskArtifacts !== 'function') throw new Error('Shared task artifacts require the SQLite agent store');
