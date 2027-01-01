@@ -85,3 +85,8 @@ The current feature branch has a connected runtime dashboard, SQLite-backed agen
 ### Egress and multi-agent acceptance clarification
 
 The current Docker backend uses an internal-only per-desktop network and a default-deny egress proxy with per-agent allowlists. Real-Docker CI covers IPv4/IPv6 direct-route and metadata bypass rejection, private-address rejection, cross-agent proxy denial, proxy-stop fail-closed behavior, and allowlisted HTTPS/port enforcement. Real-Docker CI also exercises a coordinator with three separate specialist processes/desktops, durable messages, dependencies, artifacts, final assembly and safe manual-review recovery after a worker crash (using deterministic local model fixtures). See [TEST_RESULTS.md](docs/TEST_RESULTS.md) for evidence and limitations.
+
+
+## Verified final checkpoint
+
+The current source baseline `8397183edb4d7c8f291927363466cda015bc95e0` passed full CI run [53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651), including Windows, Linux, minimum Node.js 22.22.3, dependency audit and real Docker acceptance. The CI removed the wildcard Chromium CDP Origin exception and verified Playwright still connects. Physical Windows 11 acceptance remains the next step; follow [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md).

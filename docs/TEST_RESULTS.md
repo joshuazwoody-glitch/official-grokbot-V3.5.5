@@ -275,7 +275,7 @@ The source-level evaluation is pinned to [NVIDIA/NOCA commit 3e901c089916543881f
 - Windows job passed: PowerShell/launcher validation, dependency installation, desktop manager, tool registry, agent unit/system, runtime host, MCP supervisor, and MCP control server suites.
 - Exact Node.js 22.22.3 agent unit/system tests passed on Ubuntu and Windows.
 - Dependency audit passed at the configured moderate threshold.
-- Runbook commit `4892ed3562925987171b64d819091c57dd8422fa` added `WINDOWS_TESTING_CHECKLIST.md`; its workflow [53202707592](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53202707592) was queued at the time of this documentation update. Its result is deliberately not assumed here.
+- Runbook commit `4892ed3562925987171b64d819091c57dd8422fa` added `WINDOWS_TESTING_CHECKLIST.md`. Later commits added the Chromium CDP wildcard-Origin removal and synchronized the final acceptance notes.
 
 Automated tests and real Docker CI acceptance are verified as above. Physical Windows 11/Docker Desktop install, interactive dashboard/viewer, update/recovery, and user-host backup/restore remain NOT RUN.
 
@@ -290,3 +290,18 @@ The Linux job for the final handoff workflow includes the following real-Docker 
 - Docker volume archives: arbitrary source symlink/hard-link/socket rejection, exact transient runtime-entry omission, traversal/symlink/hard-link archive rejection, and clean-target preservation passed.
 
 These acceptance results supersede earlier statements in this file that Docker named-volume backup/restore, egress enforcement, or a real multi-process coordinator/specialist Docker scenario were not implemented. Physical Windows 11 acceptance, authenticated per-viewer gateway, manager-only CDP, Chromium sandbox hardening, live provider credentials and full dashboard user-flow browser E2E remain separate.
+
+
+## Final verified repository checkpoint — 2027-01-01
+
+- Final source/documentation baseline before this record: `8397183edb4d7c8f291927363466cda015bc95e0`.
+- Full GitHub Actions workflow [53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651): **SUCCESS**, all five jobs passed on that exact commit.
+- This run includes the Chromium wildcard-CDP-Origin removal and regression assertion. Playwright connected successfully through CDP without the wildcard exception.
+- Linux CI passed desktop manager, tool registry, agent unit/system, runtime host, MCP supervisor/control server, Docker image build, noVNC/X11/Playwright smoke, real two-container isolation/recovery, real multi-agent coordinator/specialist crash-recovery, and Docker named-volume archive security.
+- Windows CI passed PowerShell/launcher validation, dependency installation, desktop manager, tool registry, agent unit/system, runtime host, MCP supervisor and MCP control server tests.
+- Exact Node.js 22.22.3 unit/system suites passed on Ubuntu and Windows. Dependency audit passed.
+- Real-Docker egress acceptance covers internal-only per-agent networks, default-deny outbound access, IPv4/IPv6 direct-route and metadata bypass rejection, private-address rejection, cross-agent proxy denial, fail-closed proxy-stop behavior and allowlisted HTTPS/port enforcement.
+- Real multi-agent acceptance uses three specialist processes/desktops, dependencies, durable messages, owner-authorized artifacts and final assembly; crash recovery moves the side-effecting task to manual review without replay. It uses deterministic fixtures, not live vendor LLM credentials.
+- Physical Windows 11/Docker Desktop acceptance remains NOT RUN.
+
+The Windows operator checklist is [WINDOWS_TESTING_CHECKLIST.md](../WINDOWS_TESTING_CHECKLIST.md) (this docs folder) or [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md) from the repository root. PR #1 remains OPEN, DRAFT and UNMERGED.

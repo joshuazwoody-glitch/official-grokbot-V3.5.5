@@ -155,3 +155,8 @@ The following items remain OPEN and must not be treated as completed security co
 - Docker is not a hostile-code boundary and shares the host kernel.
 
 Operational rule for the Windows testing phase: single-user, trusted-local use only. Keep all service ports bound to loopback, do not use port forwarding, do not share viewer URLs, and do not run untrusted code or agents. The new root-level `SECURITY.md` points to this canonical detailed security model.
+
+
+## Final security verification update
+
+Full workflow [53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651) passed on commit `8397183edb4d7c8f291927363466cda015bc95e0`. The desktop smoke now verifies Chromium is not launched with the wildcard `--remote-allow-origins=*` exception and confirms Playwright CDP connection still works. This does not close the separate viewer-gateway gap: noVNC remains without per-viewer authentication, CDP is still host-loopback published rather than manager-only, and Chromium still uses `--no-sandbox`.

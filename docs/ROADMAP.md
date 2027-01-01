@@ -101,11 +101,11 @@ Source review pinned to NVIDIA/NOCA `main` commit `3e901c089916543881f0ca2b10014
 
 ## Final Windows testing handoff checkpoint — 2027-01-01
 
-Authoritative handoff commit: `4892ed3562925987171b64d819091c57dd8422fa`.
+Windows checklist added in commit: `4892ed3562925987171b64d819091c57dd8422fa`.
 Windows operator runbook: [WINDOWS_TESTING_CHECKLIST.md](../WINDOWS_TESTING_CHECKLIST.md) (from docs) / [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md) (from repository root).
 PR #1 remains OPEN, DRAFT, and UNMERGED.
 
-Latest completed full workflow on the preceding implementation commit `9f2bc1bf9d2ae6db807d9eb8d00b60faa46100ce`: [run 53197654211](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53197654211) — SUCCESS. Its five jobs passed: Linux desktop/software/Docker acceptance, Windows software and PowerShell validation, dependency audit, and exact Node.js 22.22.3 unit/system suites on Ubuntu and Windows. The checklist-only commit `4892ed3` has its own workflow queued as [run 53202707592](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53202707592); do not call that run passed until GitHub reports success.
+Latest completed full workflow: [run 53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651) — SUCCESS on `8397183edb4d7c8f291927363466cda015bc95e0`. Its five jobs passed: Linux desktop/software/Docker acceptance, Windows software and PowerShell validation, dependency audit, and exact Node.js 22.22.3 unit/system suites on Ubuntu and Windows. The checklist-only commit `4892ed3` has its own workflow queued as [run 53202707592](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53202707592); do not call that run passed until GitHub reports success.
 
 ### Evidence boundaries
 
@@ -117,3 +117,18 @@ Latest completed full workflow on the preceding implementation commit `9f2bc1bf9
 - **Security boundary:** keep this build loopback-only and single-user. The current noVNC/CDP path does not have a per-viewer authenticated gateway, Chromium currently uses `--no-sandbox`, and Docker containers share the host kernel. Do not expose services/viewers to LAN or internet or use the build for hostile/untrusted workloads.
 
 The Windows checklist's first recommended sequence is install → start → status → create one agent → configure one model → text conversation → create one desktop → viewer → stop/start → status. Back up important data before restore/update experiments. The offline application-data backup and Docker named-volume backup are separate; environment-only provider secrets are excluded.
+
+
+## Final verified repository checkpoint — 2027-01-01
+
+- Final source/documentation baseline before this record: `8397183edb4d7c8f291927363466cda015bc95e0`.
+- Full GitHub Actions workflow [53203391651](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53203391651): **SUCCESS**, all five jobs passed on that exact commit.
+- This run includes the Chromium wildcard-CDP-Origin removal and regression assertion. Playwright connected successfully through CDP without the wildcard exception.
+- Linux CI passed desktop manager, tool registry, agent unit/system, runtime host, MCP supervisor/control server, Docker image build, noVNC/X11/Playwright smoke, real two-container isolation/recovery, real multi-agent coordinator/specialist crash-recovery, and Docker named-volume archive security.
+- Windows CI passed PowerShell/launcher validation, dependency installation, desktop manager, tool registry, agent unit/system, runtime host, MCP supervisor and MCP control server tests.
+- Exact Node.js 22.22.3 unit/system suites passed on Ubuntu and Windows. Dependency audit passed.
+- Real-Docker egress acceptance covers internal-only per-agent networks, default-deny outbound access, IPv4/IPv6 direct-route and metadata bypass rejection, private-address rejection, cross-agent proxy denial, fail-closed proxy-stop behavior and allowlisted HTTPS/port enforcement.
+- Real multi-agent acceptance uses three specialist processes/desktops, dependencies, durable messages, owner-authorized artifacts and final assembly; crash recovery moves the side-effecting task to manual review without replay. It uses deterministic fixtures, not live vendor LLM credentials.
+- Physical Windows 11/Docker Desktop acceptance remains NOT RUN.
+
+The Windows operator checklist is [WINDOWS_TESTING_CHECKLIST.md](../WINDOWS_TESTING_CHECKLIST.md) (this docs folder) or [WINDOWS_TESTING_CHECKLIST.md](WINDOWS_TESTING_CHECKLIST.md) from the repository root. PR #1 remains OPEN, DRAFT and UNMERGED.
