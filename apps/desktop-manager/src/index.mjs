@@ -397,8 +397,26 @@ export async function createDesktopManager(options = {}) {
   }
 
   async function waitForEgressProxy(record) {
-    const check = "fetch('http://127.0.0.1:3128/health').then(async r=>{const j=await r.json();if(!r.ok||j.ok!==true)process.exit(1)}).catch(()=>process.exit(1))";
-    await docker(['container', 'exec', record.egressProxy, '/usr/bin/node', '-e', check], 10_000);
+    const check = "require('node:http').get('http://127.0.0.1:3128/health',(r)=>{let b='';r.setEncoding('utf8');r.on('data',v=>b+=v);r.on('end',()=>{try{if(r.statusCode!==200||JSON.parse(b).ok!==true)process.exit(1)}catch{process.exit(1)}})}).on('error',()=>process.exit(1))";
+    let lastError;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      try {
+        await docker(['container', 'exec', record.egressProxy, '/usr/bin/node', '-e', check], 3000);
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt < 14) await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    let logs = '';
+    try {
+      const result = await docker(['container', 'logs', '--tail', '40', record.egressProxy], 5000);
+      logs = String(result.stdout ?? result.stderr ?? '').slice(-2500);
+    } catch (error) {
+      logs = 'container logs unavailable: ' + String(error?.message ?? error).slice(0, 300);
+    }
+    throw new Error('Egress proxy did not become healthy after 15 bounded probes: ' +
+      String(lastError?.message ?? lastError).slice(0, 500) + (logs ? '; recent logs: ' + logs : ''));
   }
 
   async function createEgressProxy(record) {
