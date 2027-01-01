@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { AgentStoreError } from './agent-store.mjs';
@@ -494,7 +494,7 @@ export function createSqliteAgentStore(options = {}) {
       if (!['running', 'queued', 'stalled', 'interrupted'].includes(task.status)) throw new AgentStoreError('TASK_NOT_CLAIMABLE', 'Task status does not permit a lease');
       const current = tx.prepare('SELECT * FROM task_leases WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
       if (current && current.expires_at > now) {
-        if (current.owner_id === input.ownerId) return { ...current, acquired: true, expiresAt: current.expires_at };
+        if (current.owner_id === input.ownerId) return { acquired: true, agentId: input.agentId, taskId: input.taskId, ownerId: current.owner_id, leaseId: current.lease_id, fencingToken: current.fencing_token, expiresAt: current.expires_at };
         return { acquired: false, reason: 'leased', expiresAt: current.expires_at };
       }
       const active = tx.prepare('SELECT agent_id, task_id, owner_id, coordinator_id FROM task_leases WHERE expires_at > ?').all(now);
