@@ -23,7 +23,8 @@
     "host:start": "npm run start --workspace @grokbot/runtime-host",
     "host:test": "npm run test --workspace @grokbot/runtime-host",
     "agent:unit": "npm run test:unit --workspace @grokbot/agent-runtime",
-    "agent:system": "npm run test:system --workspace @grokbot/agent-runtime"
+    "agent:system": "npm run test:system --workspace @grokbot/agent-runtime",
+    "data:backup": "node scripts/data-backup.mjs"
   },
   "license": "Apache-2.0"
 }
