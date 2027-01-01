@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 
@@ -19,6 +19,38 @@ export class BackupError extends Error {
 function inside(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+async function resolvePhysicalDirectory(candidate) {
+  let current = path.resolve(candidate);
+  const missing = [];
+  for (;;) {
+    try {
+      const canonical = await realpath(current);
+      const info = await stat(canonical);
+      if (!info.isDirectory()) {
+        throw new BackupError('BACKUP_PATH_INVALID', 'Backup path parents must resolve to directories');
+      }
+      return path.resolve(canonical, ...missing.reverse());
+    } catch (error) {
+      if (error instanceof BackupError) throw error;
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') {
+        throw new BackupError('BACKUP_PATH_INVALID', 'Cannot resolve backup path parent: ' + String(error?.message ?? error).slice(0, 200));
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        throw new BackupError('BACKUP_PATH_INVALID', 'Cannot resolve a physical backup path');
+      }
+      missing.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function resolvePhysicalTarget(candidate) {
+  const absolute = path.resolve(candidate);
+  const parent = await resolvePhysicalDirectory(path.dirname(absolute));
+  return path.join(parent, path.basename(absolute));
 }
 
 function normalizeManifestPath(value) {
@@ -360,11 +392,12 @@ async function publishManifest(stagingDirectory, manifest) {
 }
 
 export async function backupDirectory(sourceDirectory, backupDirectory) {
-  const source = path.resolve(sourceDirectory);
-  const destination = path.resolve(backupDirectory);
-  await assertRealDirectory(source, 'BACKUP_SOURCE_UNSAFE');
+  const sourceInput = path.resolve(sourceDirectory);
+  await assertRealDirectory(sourceInput, 'BACKUP_SOURCE_UNSAFE');
+  const source = await realpath(sourceInput);
+  let destination = await resolvePhysicalTarget(path.resolve(backupDirectory));
   if (inside(source, destination)) {
-    throw new BackupError('BACKUP_DESTINATION_INVALID', 'Backup destination must be outside the source data directory');
+    throw new BackupError('BACKUP_DESTINATION_INVALID', 'Backup destination must be outside the physical source data directory');
   }
   try {
     await lstat(destination);
@@ -376,6 +409,17 @@ export async function backupDirectory(sourceDirectory, backupDirectory) {
   const sourceFiles = await listFiles(source);
   await assertSqliteDatabasesClosed(source, sourceFiles);
   await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  destination = path.join(await realpath(path.dirname(destination)), path.basename(destination));
+  if (inside(source, destination)) {
+    throw new BackupError('BACKUP_DESTINATION_INVALID', 'Backup destination resolves inside the physical source data directory');
+  }
+  try {
+    await lstat(destination);
+    throw new BackupError('BACKUP_DESTINATION_EXISTS', 'Backup destination already exists');
+  } catch (error) {
+    if (error instanceof BackupError) throw error;
+    if (error?.code !== 'ENOENT') throw error;
+  }
   const staging = destination + '.partial-' + randomUUID();
   try {
     await mkdir(staging, { mode: 0o700 });
@@ -437,9 +481,13 @@ export async function recoverIncompleteBackups(parentDirectory) {
 }
 
 export async function restoreBackup(backupDirectory, targetDirectory) {
-  const backup = path.resolve(backupDirectory);
-  const target = path.resolve(targetDirectory);
-  const verified = await verifyBackup(backup);
+  const backupInput = path.resolve(backupDirectory);
+  const verified = await verifyBackup(backupInput);
+  const backup = await realpath(backupInput);
+  let target = await resolvePhysicalTarget(path.resolve(targetDirectory));
+  if (inside(backup, target)) {
+    throw new BackupError('RESTORE_TARGET_INVALID', 'Restore target must be outside the physical backup directory');
+  }
   try {
     await lstat(target);
     throw new BackupError('RESTORE_TARGET_EXISTS', 'Restore target must not exist; restore into a clean installation directory');
@@ -447,10 +495,18 @@ export async function restoreBackup(backupDirectory, targetDirectory) {
     if (error instanceof BackupError) throw error;
     if (error?.code !== 'ENOENT') throw error;
   }
-  if (inside(backup, target)) {
-    throw new BackupError('RESTORE_TARGET_INVALID', 'Restore target must be outside the backup directory');
-  }
   await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  target = path.join(await realpath(path.dirname(target)), path.basename(target));
+  if (inside(backup, target)) {
+    throw new BackupError('RESTORE_TARGET_INVALID', 'Restore target resolves inside the physical backup directory');
+  }
+  try {
+    await lstat(target);
+    throw new BackupError('RESTORE_TARGET_EXISTS', 'Restore target must not exist; restore into a clean installation directory');
+  } catch (error) {
+    if (error instanceof BackupError) throw error;
+    if (error?.code !== 'ENOENT') throw error;
+  }
   const staging = target + '.restore-' + randomUUID();
   try {
     await copyTree(path.join(backup, 'data'), staging);

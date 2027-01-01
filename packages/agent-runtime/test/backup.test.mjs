@@ -239,3 +239,59 @@ test('backup verification and restore detect permission-mode changes on POSIX', 
   await assert.rejects(() => restoreBackup(backup, restored), { code: 'BACKUP_INTEGRITY_ERROR' });
   await assert.rejects(() => fs.lstat(restored), { code: 'ENOENT' });
 });
+
+
+test('backup destination containment resolves symlinked parent directories', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-backup-parent-alias-'));
+  const realRoot = path.join(parent, 'real-root');
+  const source = path.join(realRoot, 'data');
+  const aliasRoot = path.join(parent, 'alias-root');
+  const destination = path.join(source, 'snapshot');
+  await fs.mkdir(source, { recursive: true });
+  try {
+    await fs.symlink(realRoot, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    await fs.rm(parent, { recursive: true, force: true });
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error?.code)) {
+      t.skip('directory symlink/junction creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+
+  await assert.rejects(
+    () => backupDirectory(path.join(aliasRoot, 'data'), destination),
+    { code: 'BACKUP_DESTINATION_INVALID' }
+  );
+  await assert.rejects(() => fs.lstat(destination), { code: 'ENOENT' });
+});
+
+test('restore target containment resolves symlinked parent directories', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-restore-parent-alias-'));
+  const source = path.join(parent, 'source');
+  const backupRoot = path.join(parent, 'backup-root');
+  const backup = path.join(backupRoot, 'snapshot');
+  const aliasRoot = path.join(parent, 'backup-alias');
+  await fs.mkdir(source);
+  await fs.mkdir(backupRoot);
+  await fs.writeFile(path.join(source, 'settings.json'), '{"restore":true}');
+  await backupDirectory(source, backup);
+  try {
+    await fs.symlink(backupRoot, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    await fs.rm(parent, { recursive: true, force: true });
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error?.code)) {
+      t.skip('directory symlink/junction creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+  const targetAlias = path.join(aliasRoot, 'snapshot', 'data', 'nested-restore');
+  await assert.rejects(
+    () => restoreBackup(backup, targetAlias),
+    { code: 'RESTORE_TARGET_INVALID' }
+  );
+  await assert.rejects(() => fs.lstat(path.join(backup, 'data', 'nested-restore')), { code: 'ENOENT' });
+});
