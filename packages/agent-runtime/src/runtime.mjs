@@ -126,7 +126,7 @@ export function createAgentRuntime(options = {}) {
     const agentId = request.agentId;
     if (typeof agentId !== 'string' || !AGENT_ID.test(agentId)) throw new TypeError('Invalid agent ID');
     if (typeof request.input !== 'string' || !request.input.trim()) throw new TypeError('A non-empty user message is required');
-    if (signal.aborted) throw new Error('Turn cancelled before it started');
+    if (request.signal?.aborted) throw new Error('Turn cancelled before it started');
 
     const taskId = request.taskId ?? randomUUID();
     if (typeof taskId !== 'string' || !TASK_ID.test(taskId)) throw new TypeError('Invalid task ID');
@@ -135,7 +135,7 @@ export function createAgentRuntime(options = {}) {
     let status = 'running';
     let finalText = '';
     const controller = new AbortController();
-    const abortFromCaller = () => controller.abort(signal.reason ?? new Error('Turn cancelled'));
+    const abortFromCaller = () => controller.abort(request.signal?.reason ?? new Error('Turn cancelled'));
     if (request.signal?.aborted) abortFromCaller();
     else request.signal?.addEventListener('abort', abortFromCaller, { once: true });
     const signal = controller.signal;
@@ -210,10 +210,24 @@ export function createAgentRuntime(options = {}) {
         heartbeatTimer.unref?.();
       }
       await emit({ type: 'turn.started', agentId, taskId, at: startedAt });
-
+      const assertLeaseActive = async () => {
+        if (signal.aborted) throw new Error('Turn cancelled');
+        if (!lease) return;
+        const current = await store.getTask(agentId, taskId);
+        if (current?.status === 'cancelled') {
+          controller.abort(new Error('Task cancelled by another process'));
+          throw controller.signal.reason;
+        }
+        const renewed = await store.renewTaskLease({ ...lease, leaseMs: 30_000 });
+        if (!renewed) {
+          controller.abort(new Error('Task lease expired or was fenced by another worker'));
+          throw controller.signal.reason;
+        }
+      };
 
       for (let step = 0; step < maxSteps; step++) {
-        if (request.signal?.aborted) throw new Error('Turn cancelled');
+        if (signal.aborted) throw new Error('Turn cancelled');
+        await assertLeaseActive();
         const history = await store.loadHistory(agentId);
         const configuredPrompt = typeof buildSystemPrompt === 'function'
           ? await buildSystemPrompt({ agentId, taskId, request })
@@ -282,6 +296,7 @@ export function createAgentRuntime(options = {}) {
             } else {
               const inputDigest = createHash('sha256').update(JSON.stringify(args)).digest('hex');
               await emit({ type: 'tool.started', agentId, taskId, toolId: descriptor.id, inputDigest });
+              await assertLeaseActive();
               const result = await registry.invoke({
                 toolId: descriptor.id,
                 version: descriptor.version,
