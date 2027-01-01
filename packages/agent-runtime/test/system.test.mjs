@@ -893,3 +893,65 @@ test('system delivers durable agent messages with idempotency keys and acknowled
     throw new Error('acknowledged messages must not be replayed');
   }), { delivered: [], failures: [] });
 });
+
+
+test('safe interrupted model-only work automatically retries after a complete system restart', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-auto-retry-'));
+  let now = 700_000;
+  let modelCalls = 0;
+  const model = {
+    respond: async () => {
+      modelCalls++;
+      return {
+        output: [{
+          type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Recovered without replaying external actions.' }]
+        }]
+      };
+    }
+  };
+  const first = createGrokBotSystem({
+    dataDir, desktopManagerToken: TOKEN, model,
+    agentStoreOptions: { clock: () => now }
+  });
+  await first.registerAgent('agent-recovery', { name: 'Recovery worker' });
+  await first.agentStore.createTaskWithHistory({
+    agentId: 'agent-recovery', taskId: 'safe-crash-task',
+    input: 'Finish this model-only task', status: 'failed', attempt: 1,
+    maxAttempts: 2, autoRecover: true
+  }, 'agent-recovery', [{ role: 'user', content: 'Finish this model-only task' }]);
+  await first.agentStore.updateTask('agent-recovery', 'safe-crash-task', {
+    status: 'failed', error: 'Simulated worker process exit before any tool call'
+  });
+  await first.close();
+
+  const restarted = createGrokBotSystem({
+    dataDir, desktopManagerToken: TOKEN, model,
+    agentStoreOptions: { clock: () => now },
+    taskRecoveryIntervalMs: 250,
+    taskRetryBaseDelayMs: 100,
+    taskRetryMaxDelayMs: 1000
+  });
+  t.after(async () => {
+    await restarted.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const report = await restarted.initialize();
+  assert.equal(report.taskRecovery.recovery.scheduled[0].status, 'retry_wait');
+  assert.equal((await restarted.getTask('agent-recovery', 'safe-crash-task')).status, 'retry_wait');
+  now += 100;
+
+  let task = await restarted.getTask('agent-recovery', 'safe-crash-task');
+  for (let attempt = 0; attempt < 300 && task.status !== 'completed'; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    task = await restarted.getTask('agent-recovery', 'safe-crash-task');
+  }
+  assert.equal(task.status, 'completed');
+  assert.equal(task.attempt, 2);
+  assert.equal(task.recoveryState, 'completed');
+  assert.ok(task.retryHistory.some((entry) => entry.decision === 'retry_scheduled'));
+  assert.equal(modelCalls, 1);
+  const history = await restarted.agentStore.loadHistory('agent-recovery');
+  assert.equal(history.filter((item) => item.role === 'user' && item.content === 'Finish this model-only task').length, 1);
+  assert.ok(history.some((item) => item.content?.[0]?.text === 'Recovered without replaying external actions.'));
+});
