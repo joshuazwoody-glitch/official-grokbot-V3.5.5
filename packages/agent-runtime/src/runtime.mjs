@@ -300,6 +300,18 @@ export function createAgentRuntime(options = {}) {
               const inputDigest = createHash('sha256').update(JSON.stringify(args)).digest('hex');
               await emit({ type: 'tool.started', agentId, taskId, toolId: descriptor.id, inputDigest });
               await assertLeaseActive();
+              // Persist the non-replay boundary before entering a tool executor.
+              // A crash after this point is conservatively treated as potentially
+              // side-effecting, even if the executor had not yet started.
+              const boundaryPatch = {
+                toolCalls,
+                event: { type: 'tool.execution_committed', toolId: descriptor.id, inputDigest, at: new Date().toISOString() }
+              };
+              if (lease && typeof store.updateTaskWithFence === 'function') {
+                await store.updateTaskWithFence(agentId, taskId, lease, boundaryPatch);
+              } else {
+                await store.updateTask(agentId, taskId, boundaryPatch);
+              }
               const result = await registry.invoke({
                 toolId: descriptor.id,
                 version: descriptor.version,

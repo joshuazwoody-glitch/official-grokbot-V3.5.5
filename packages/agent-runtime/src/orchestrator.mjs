@@ -417,6 +417,8 @@ export function createAgentOrchestrator(options = {}) {
     }
     if (typeof store.listAllTasks !== 'function') return { stalled: [] };
     const now = Date.now();
+    const recovered = typeof store.recoverExpiredTaskLeases === 'function'
+      ? await store.recoverExpiredTaskLeases({ now }) : [];
     const stalled = [];
     for (const task of await store.listAllTasks()) {
       if (task.status !== 'running') continue;
@@ -436,7 +438,7 @@ export function createAgentOrchestrator(options = {}) {
       });
       stalled.push({ agentId: task.agentId, taskId: task.taskId });
     }
-    return { stalled };
+    return { stalled, recovered };
   }
 
   return { register, assignAgent, invoke, delegateFromUser, startDelegationFromUser, cancel, reconcileStalledTasks };
