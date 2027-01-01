@@ -662,3 +662,46 @@ test('independent scheduler processes cannot acquire the same DAG run lease', as
   assert.equal(claims.filter((claim) => claim.acquired).length, 1);
   assert.equal(claims.filter((claim) => claim.reason === 'leased').length, 1);
 });
+
+
+test('scheduler lease claims remain exclusive across independent processes and SQLite integrity stays valid', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-dag-process-fence-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const graph = [{ agentId: 'agent-a', taskId: 'process-fence-node', input: 'persist', dependencies: [] }];
+  await store.createDagRun({
+    dagRunId: 'dag-process-fence',
+    graphHash: 'd'.repeat(64),
+    graph,
+    options: { maxConcurrent: 1, leaseMs: 10_000, pollIntervalMs: 250 },
+    tasks: [{ ...graph[0], status: 'queued', attempt: 1, maxAttempts: 1, autoRecover: false }]
+  });
+  const moduleUrl = new URL('../src/sqlite-agent-store.mjs', import.meta.url).href;
+  const script = `
+    import { createSqliteAgentStore } from ${JSON.stringify(moduleUrl)};
+    const [dataDir, ownerId] = process.argv.slice(1);
+    const childStore = createSqliteAgentStore({ dataDir, busyTimeoutMs: 10000 });
+    try {
+      const lease = await childStore.claimDagRunLease({
+        dagRunId: 'dag-process-fence', ownerId, leaseMs: 10000
+      });
+      process.stdout.write(JSON.stringify(lease));
+    } finally { await childStore.close(); }
+  `;
+  const claim = (ownerId) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, ownerId], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (chunk) => stdout += chunk);
+    child.stderr.on('data', (chunk) => stderr += chunk);
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr + stdout)));
+  });
+  const claims = await Promise.all([claim('scheduler-process-a'), claim('scheduler-process-b')]);
+  assert.equal(claims.filter((item) => item.acquired).length, 1);
+  assert.equal(claims.filter((item) => item.reason === 'leased').length, 1);
+  const db = await createSqliteDatabase({ filename: path.join(dir, 'agent-store.sqlite') });
+  try {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM dag_runs').get().count, 1);
+  } finally { await db.close(); }
+});
