@@ -409,16 +409,18 @@ test('durable messages are idempotent and reject message ID content conflicts', 
   assert.deepEqual(await store.receiveAgentMessages('agent-b'), []);
 });
 
-test('DAG runnable query waits for dependencies and excludes failed prerequisites', async (t) => {
+test('DAG runnable query requires completed dependencies and excludes failed prerequisites', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-dag-ready-'));
   const store = createSqliteAgentStore({ dataDir: dir });
   t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
-  await store.createTask({ agentId: 'agent-a', taskId: 'root', input: 'root', status: 'completed' });
-  await store.createTask({ agentId: 'agent-b', taskId: 'child', input: 'child', status: 'queued', dependencies: [{ agentId: 'agent-a', taskId: 'root' }] });
-  await store.createTask({ agentId: 'agent-c', taskId: 'blocked', input: 'blocked', status: 'queued', dependencies: [{ agentId: 'agent-a', taskId: 'missing' }] });
+  await store.createTask({ agentId: 'agent-a', taskId: 'completed-root', input: 'root', status: 'completed' });
+  await store.createTask({ agentId: 'agent-b', taskId: 'child', input: 'child', status: 'queued', dependencies: [{ agentId: 'agent-a', taskId: 'completed-root' }] });
+  await store.createTask({ agentId: 'agent-c', taskId: 'failed-root', input: 'failed', status: 'failed' });
+  await store.createTask({ agentId: 'agent-d', taskId: 'blocked-child', input: 'blocked', status: 'queued', dependencies: [{ agentId: 'agent-c', taskId: 'failed-root' }] });
+  await store.createTask({ agentId: 'agent-e', taskId: 'missing-child', input: 'missing', status: 'queued', dependencies: [{ agentId: 'agent-a', taskId: 'missing' }] });
   assert.deepEqual((await store.listRunnableTasks()).map((task) => task.taskId), ['child']);
-  await store.updateTask('agent-a', 'root', { status: 'failed' });
-  assert.deepEqual(await store.listRunnableTasks(), []);
+  assert.equal((await store.getTask('agent-c', 'failed-root')).status, 'failed');
+  assert.equal((await store.getTask('agent-d', 'blocked-child')).status, 'queued');
 });
 
 test('separate processes cannot exceed a shared worker lease capacity', async (t) => {

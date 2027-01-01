@@ -324,6 +324,9 @@ test('cross-process cancellation aborts an active tool executor and fences its r
     agentId: 'agent-tool-cancel', taskId: 'task-tool-cancel', input: 'Run the tool.'
   });
   await toolStarted;
+  const taskBeforeCancel = await controlStore.getTask('agent-tool-cancel', 'task-tool-cancel');
+  assert.equal(taskBeforeCancel?.status, 'running', 'tool cancellation must target the durable running task');
+  assert.equal(taskBeforeCancel?.toolCalls, 1, 'tool execution boundary must be persisted before executor entry');
   assert.equal(await controlStore.requestTaskCancellation(
     'agent-tool-cancel', 'task-tool-cancel', 'cancel tool while active'
   ), true);
