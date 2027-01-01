@@ -231,7 +231,7 @@ function httpError(response, statusCode, message) {
   response.end(message);
 }
 
-export function createEgressProxyServer({ policy, lookup = dns.lookup } = {}) {
+export function createEgressProxyServer({ policy, lookup = dns.lookup, requestImpl = http.request } = {}) {
   const rules = normalizeEgressPolicy(policy ?? []);
   const server = http.createServer((request, client) => {
     if (request.method === 'GET' && request.url === '/health') {
@@ -253,7 +253,7 @@ export function createEgressProxyServer({ policy, lookup = dns.lookup } = {}) {
     const hostHeader = target.host;
     void authorizeDestination(host, port, rules, lookup).then((destination) => {
       if (client.destroyed) return;
-      const upstream = http.request({
+      const upstream = requestImpl({
         hostname: destination.address,
         family: destination.family,
         port: destination.port,

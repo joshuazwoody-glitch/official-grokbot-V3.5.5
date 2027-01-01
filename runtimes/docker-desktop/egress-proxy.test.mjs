@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { PassThrough, Readable } from 'node:stream';
 import {
   authorizeDestination, createEgressProxyServer, hostnameAllowed, isPublicAddress, normalizeEgressPolicy
 } from './grokbot-egress-proxy.mjs';
@@ -169,4 +170,48 @@ test('redirect targets are independently checked against hostname and port polic
     () => authorizeDestination('redirected.example', 443, rules, publicLookup),
     { code: 'EGRESS_DENIED' }
   );
+});
+
+test('HTTP redirect targets are independently reauthorized on subsequent proxy requests', async (t) => {
+  const policy = normalizeEgressPolicy([{ host: 'allowed.example', ports: [80] }]);
+  let upstreamCalls = 0;
+  const server = createEgressProxyServer({
+    policy,
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    requestImpl: (_options, callback) => {
+      upstreamCalls += 1;
+      const request = new PassThrough();
+      request.setTimeout = () => {};
+      process.nextTick(() => {
+        const response = Readable.from([]);
+        response.statusCode = 302;
+        response.headers = { location: 'http://blocked.example/escape' };
+        callback(response);
+      });
+      return request;
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+  const requestProxy = (target) => new Promise((resolve, reject) => {
+    const request = http.request({
+      host: '127.0.0.1', port, method: 'GET', path: target,
+      headers: { host: new URL(target).host }
+    }, (response) => {
+      response.resume();
+      resolve({ status: response.statusCode, location: response.headers.location });
+    });
+    request.once('error', reject);
+    request.end();
+  });
+  const redirect = await requestProxy('http://allowed.example/start');
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.location, 'http://blocked.example/escape');
+  const browserFollow = await requestProxy('http://blocked.example/escape');
+  assert.equal(browserFollow.status, 403);
+  assert.equal(upstreamCalls, 1, 'the unlisted redirect target must never reach an upstream connector');
 });
