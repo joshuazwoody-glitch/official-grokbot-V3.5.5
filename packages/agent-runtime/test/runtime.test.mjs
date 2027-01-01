@@ -52,6 +52,9 @@ test('agent loop discovers assigned registry tools, executes calls, and feeds re
   const { store, registry } = await setup(t);
   let toolRuns = 0;
   registry.register({ descriptor: echoDescriptor, execute: async ({ message }) => {
+    const taskBeforeTool = await store.getTask('agent-a', 'task-1');
+    assert.equal(taskBeforeTool.toolCalls, 1, 'the side-effect boundary must be durable before executor entry');
+    assert.ok(taskBeforeTool.events.some((event) => event.type === 'tool.execution_committed'));
     toolRuns++;
     return { message: message.toUpperCase() };
   } });
