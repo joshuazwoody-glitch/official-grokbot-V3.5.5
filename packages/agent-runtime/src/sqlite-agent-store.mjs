@@ -1032,23 +1032,29 @@ export function createSqliteAgentStore(options = {}) {
     await ensureTaskArtifactDirectory();
     const target = path.join(taskArtifactsDir, digest + '.blob');
     const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    let handle;
     try {
-      const handle = await open(target, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow, 0o600);
-      try {
-        await handle.writeFile(bytes);
-        await handle.sync();
-      } catch (error) {
-        await unlink(target).catch(() => {});
-        throw error;
-      } finally { await handle.close(); }
-      await chmod(target, 0o600);
+      handle = await open(target, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow, 0o600);
+      await handle.writeFile(bytes);
+      await handle.sync();
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw new AgentStoreError('ARTIFACT_WRITE_FAILED', String(error?.message ?? error).slice(0, 300));
-      const existing = await readTaskArtifactBlob(digest, bytes.length);
-      if (!existing.equals(bytes)) throw new AgentStoreError('ARTIFACT_INTEGRITY_ERROR', 'Existing content-addressed artifact does not match its digest');
+      await handle?.close().catch(() => {});
+      handle = null;
+      if (error?.code === 'EEXIST') {
+        const existing = await readTaskArtifactBlob(digest, bytes.length);
+        if (!existing.equals(bytes)) throw new AgentStoreError('ARTIFACT_INTEGRITY_ERROR', 'Existing content-addressed artifact does not match its digest');
+        return;
+      }
+      await unlink(target).catch(() => {});
+      throw new AgentStoreError('ARTIFACT_WRITE_FAILED', String(error?.message ?? error).slice(0, 300));
     }
+    await handle.close();
+    await chmod(target, 0o600);
   }
   async function readTaskArtifactBlob(digest, byteLength) {
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
+      throw new AgentStoreError('ARTIFACT_INVALID_DIGEST', 'Artifact content address is invalid');
+    }
     await ensureTaskArtifactDirectory();
     const target = path.join(taskArtifactsDir, digest + '.blob');
     let handle;
@@ -1124,11 +1130,11 @@ export function createSqliteAgentStore(options = {}) {
     assertId(actorAgentId, AGENT_ID, 'context actor agent ID');
     assertId(taskId, TASK_ID, 'context task ID');
     assertId(granteeAgentId, AGENT_ID, 'context grantee agent ID');
-    if (actorAgentId === granteeAgentId) return true;
     const db = await ready(), now = clock();
     return db.transaction((tx) => {
       const task = tx.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(actorAgentId, taskId);
       if (!task) throw new AgentStoreError('TASK_NOT_FOUND', 'Context owner task does not exist');
+      if (actorAgentId === granteeAgentId) return true;
       tx.prepare(`INSERT INTO task_context_grants(owner_agent_id, task_id, grantee_agent_id, granted_at, granted_by_agent_id)
         VALUES(?, ?, ?, ?, ?)
         ON CONFLICT(owner_agent_id, task_id, grantee_agent_id) DO NOTHING`)
