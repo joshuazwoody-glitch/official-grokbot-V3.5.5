@@ -251,7 +251,7 @@ async function checkTaskArtifactIntegrity(dataDirectory, files) {
     let database;
     try {
       database = new DatabaseSync(absolute, { readOnly: true });
-      const table = database.prepare(\"SELECT 1 AS found FROM sqlite_schema WHERE type='table' AND name='task_artifacts'\").get();
+      const table = database.prepare("SELECT 1 AS found FROM sqlite_schema WHERE type='table' AND name='task_artifacts'").get();
       if (!table) continue;
       const rows = database.prepare('SELECT sha256, byte_length AS byteLength FROM task_artifacts GROUP BY sha256, byte_length').all();
       const parent = path.posix.dirname(file.path);
