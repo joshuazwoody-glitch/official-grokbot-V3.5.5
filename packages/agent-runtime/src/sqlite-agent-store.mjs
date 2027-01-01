@@ -101,6 +101,33 @@ const MIGRATIONS = [{
       CREATE INDEX agent_message_claims_expiry_idx ON agent_message_claims(expires_at);
     `);
   }
+}, {
+  id: '004_persistent_dag_runs',
+  checksum: migrationChecksum('grokbot-agent-store-v4:dag_runs,dag_run_fence_counters'),
+  up(db) {
+    db.exec(`
+      CREATE TABLE dag_runs (
+        dag_run_id TEXT PRIMARY KEY NOT NULL,
+        graph_hash TEXT NOT NULL CHECK(length(graph_hash)=64),
+        graph_json TEXT NOT NULL CHECK(json_valid(graph_json)),
+        status TEXT NOT NULL,
+        progress_json TEXT NOT NULL CHECK(json_valid(progress_json)),
+        result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)),
+        error TEXT,
+        lease_owner TEXT,
+        lease_id TEXT UNIQUE,
+        fencing_token INTEGER,
+        lease_expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX dag_runs_resume_idx ON dag_runs(status, lease_expires_at, updated_at);
+      CREATE TABLE dag_run_fence_counters (
+        dag_run_id TEXT PRIMARY KEY NOT NULL,
+        next_token INTEGER NOT NULL CHECK(next_token > 0)
+      ) STRICT;
+    `);
+  }
 }];
 
 function assertId(value, pattern, label) {
@@ -183,7 +210,7 @@ function makeTaskRecord(task) {
     parentTask, dependencies: safeDependencies, attempt, maxAttempts, events: [],
     recoveryState: task.recoveryState ?? 'none', retryHistory: [], nextRetryAt: null,
     failureReason: null, recoveryClaimOwner: null, recoveryClaimExpiresAt: null,
-    autoRecover: task.autoRecover !== false
+    autoRecover: task.autoRecover !== false, dagRunId: task.dagRunId ?? null
   };
 }
 
@@ -890,6 +917,172 @@ export function createSqliteAgentStore(options = {}) {
     })).slice(0, limit);
   }
 
+  function decodeDagRun(row) {
+    if (!row) return null;
+    return {
+      dagRunId: row.dag_run_id,
+      graphHash: row.graph_hash,
+      graph: parseJson(row.graph_json, 'DAG graph'),
+      status: row.status,
+      progress: parseJson(row.progress_json, 'DAG progress'),
+      result: row.result_json ? parseJson(row.result_json, 'DAG result') : null,
+      error: row.error,
+      leaseOwner: row.lease_owner,
+      leaseId: row.lease_id,
+      fencingToken: row.fencing_token,
+      leaseExpiresAt: row.lease_expires_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+  async function createDagRun(input) {
+    assertId(input?.dagRunId, TASK_ID, 'DAG run ID');
+    if (typeof input.graphHash !== 'string' || !/^[a-f0-9]{64}$/.test(input.graphHash)) {
+      throw new AgentStoreError('INVALID_DAG', 'DAG graph hash must be a SHA-256 digest');
+    }
+    if (!Array.isArray(input.graph) || input.graph.length < 1 || input.graph.length > 100 ||
+        !Array.isArray(input.tasks) || input.tasks.length !== input.graph.length) {
+      throw new AgentStoreError('INVALID_DAG', 'DAG graph and task records must contain 1-100 matching nodes');
+    }
+    const graphJson = serialize(input.graph);
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => {
+      const existing = tx.prepare('SELECT * FROM dag_runs WHERE dag_run_id=?').get(input.dagRunId);
+      if (existing) {
+        if (existing.graph_hash !== input.graphHash || existing.graph_json !== graphJson) {
+          throw new AgentStoreError('DAG_RUN_CONFLICT', 'DAG run ID already exists with a different graph');
+        }
+        return { created: false, run: decodeDagRun(existing) };
+      }
+      tx.prepare(`INSERT INTO dag_runs(
+        dag_run_id, graph_hash, graph_json, status, progress_json, result_json, error,
+        lease_owner, lease_id, fencing_token, lease_expires_at, created_at, updated_at
+      ) VALUES(?, ?, ?, 'pending', ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`)
+        .run(input.dagRunId, input.graphHash, graphJson, serialize({ completed: [], blocked: [], failed: [] }), now, now);
+      for (const taskInput of input.tasks) {
+        const task = makeTaskRecord({ ...taskInput, dagRunId: input.dagRunId });
+        insertTask(tx, task);
+        appendHistoryInTransaction(tx, task.agentId, [{ role: 'user', content: task.input }]);
+      }
+      const row = tx.prepare('SELECT * FROM dag_runs WHERE dag_run_id=?').get(input.dagRunId);
+      return { created: true, run: decodeDagRun(row) };
+    });
+  }
+  async function getDagRun(dagRunId) {
+    assertId(dagRunId, TASK_ID, 'DAG run ID');
+    const db = await ready();
+    return decodeDagRun(db.prepare('SELECT * FROM dag_runs WHERE dag_run_id=?').get(dagRunId));
+  }
+  async function listDagRuns(options = {}) {
+    const limit = options.limit ?? 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new AgentStoreError('INVALID_LIMIT', 'DAG run limit must be from 1 to 500');
+    const db = await ready();
+    return db.prepare('SELECT * FROM dag_runs ORDER BY created_at DESC, dag_run_id LIMIT ?')
+      .all(limit).map(decodeDagRun);
+  }
+  async function listRecoverableDagRuns(options = {}) {
+    const limit = options.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new AgentStoreError('INVALID_LIMIT', 'DAG recovery limit must be from 1 to 100');
+    const db = await ready(), now = options.now ?? clock();
+    return db.prepare(`SELECT * FROM dag_runs
+      WHERE status IN ('pending', 'running', 'interrupted')
+        AND (lease_expires_at IS NULL OR lease_expires_at<=?)
+      ORDER BY updated_at, dag_run_id LIMIT ?`).all(now, limit).map(decodeDagRun);
+  }
+  async function claimDagRunLease(input) {
+    assertId(input?.dagRunId, TASK_ID, 'DAG run ID');
+    if (typeof input.ownerId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.ownerId)) {
+      throw new AgentStoreError('INVALID_OWNER', 'DAG scheduler owner ID is invalid');
+    }
+    const leaseMs = input.leaseMs ?? 30_000;
+    if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) {
+      throw new AgentStoreError('INVALID_LEASE', 'DAG scheduler lease must be 1 second to 10 minutes');
+    }
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => {
+      const row = tx.prepare('SELECT * FROM dag_runs WHERE dag_run_id=?').get(input.dagRunId);
+      if (!row) throw new AgentStoreError('DAG_RUN_NOT_FOUND', 'DAG run does not exist');
+      if (['completed', 'failed', 'cancelled'].includes(row.status)) {
+        return { acquired: false, reason: 'terminal', status: row.status };
+      }
+      if (row.lease_id && row.lease_expires_at > now) {
+        if (row.lease_owner === input.ownerId) {
+          return {
+            acquired: true, dagRunId: input.dagRunId, ownerId: row.lease_owner,
+            leaseId: row.lease_id, fencingToken: row.fencing_token, expiresAt: row.lease_expires_at
+          };
+        }
+        return { acquired: false, reason: 'leased', expiresAt: row.lease_expires_at };
+      }
+      const previous = tx.prepare('SELECT next_token FROM dag_run_fence_counters WHERE dag_run_id=?').get(input.dagRunId);
+      const token = previous?.next_token ?? 1;
+      tx.prepare(`INSERT INTO dag_run_fence_counters(dag_run_id, next_token) VALUES(?, ?)
+        ON CONFLICT(dag_run_id) DO UPDATE SET next_token=excluded.next_token`).run(input.dagRunId, token + 1);
+      const leaseId = randomUUID(), expiresAt = now + leaseMs;
+      tx.prepare(`UPDATE dag_runs SET status='running', lease_owner=?, lease_id=?, fencing_token=?,
+        lease_expires_at=?, updated_at=? WHERE dag_run_id=?`)
+        .run(input.ownerId, leaseId, token, expiresAt, now, input.dagRunId);
+      return { acquired: true, dagRunId: input.dagRunId, ownerId: input.ownerId, leaseId, fencingToken: token, expiresAt };
+    });
+  }
+  async function renewDagRunLease(lease, leaseMs = 30_000) {
+    if (!Number.isInteger(leaseMs) || leaseMs < 1000 || leaseMs > 10 * 60_000) {
+      throw new AgentStoreError('INVALID_LEASE', 'DAG scheduler lease must be 1 second to 10 minutes');
+    }
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => tx.prepare(`UPDATE dag_runs SET lease_expires_at=?, updated_at=?
+      WHERE dag_run_id=? AND lease_owner=? AND lease_id=? AND fencing_token=? AND lease_expires_at>?
+        AND status IN ('running', 'pending')`)
+      .run(now + leaseMs, now, lease.dagRunId, lease.ownerId, lease.leaseId, lease.fencingToken, now).changes === 1);
+  }
+  async function releaseDagRunLease(lease) {
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => tx.prepare(`UPDATE dag_runs SET lease_owner=NULL, lease_id=NULL,
+      lease_expires_at=NULL, updated_at=? WHERE dag_run_id=? AND lease_owner=? AND lease_id=? AND fencing_token=?`)
+      .run(now, lease.dagRunId, lease.ownerId, lease.leaseId, lease.fencingToken).changes === 1);
+  }
+  async function updateDagRunWithFence(dagRunId, lease, patch) {
+    assertId(dagRunId, TASK_ID, 'DAG run ID');
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => {
+      const row = tx.prepare(`SELECT * FROM dag_runs WHERE dag_run_id=? AND lease_owner=? AND lease_id=?
+        AND fencing_token=? AND lease_expires_at>?`)
+        .get(dagRunId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, now);
+      if (!row) throw new AgentStoreError('STALE_DAG_FENCE', 'DAG progress write rejected because scheduler ownership expired or changed');
+      const status = Object.hasOwn(patch, 'status') ? patch.status : row.status;
+      const progress = Object.hasOwn(patch, 'progress') ? serialize(patch.progress) : row.progress_json;
+      const result = Object.hasOwn(patch, 'result') ? (patch.result === null ? null : serialize(patch.result)) : row.result_json;
+      const error = Object.hasOwn(patch, 'error') ? patch.error : row.error;
+      tx.prepare('UPDATE dag_runs SET status=?, progress_json=?, result_json=?, error=?, updated_at=? WHERE dag_run_id=?')
+        .run(status, progress, result, error, now, dagRunId);
+      return decodeDagRun(tx.prepare('SELECT * FROM dag_runs WHERE dag_run_id=?').get(dagRunId));
+    });
+  }
+  async function updateTaskWithDagLease(dagRunId, lease, agentId, taskId, patch) {
+    assertId(dagRunId, TASK_ID, 'DAG run ID');
+    assertId(agentId, AGENT_ID, 'agent ID'); assertId(taskId, TASK_ID, 'task ID');
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => {
+      const dag = tx.prepare(`SELECT 1 AS valid FROM dag_runs WHERE dag_run_id=? AND lease_owner=?
+        AND lease_id=? AND fencing_token=? AND lease_expires_at>?`)
+        .get(dagRunId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, now);
+      if (!dag) throw new AgentStoreError('STALE_DAG_FENCE', 'DAG task update rejected because scheduler ownership expired or changed');
+      const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id=? AND task_id=?').get(agentId, taskId);
+      if (!row) throw new AgentStoreError('TASK_NOT_FOUND', 'DAG task does not exist');
+      const record = parseJson(row.record_json, 'Task record');
+      if (record.dagRunId !== dagRunId) throw new AgentStoreError('DAG_TASK_MISMATCH', 'Task does not belong to the supplied DAG run');
+      const keys = ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'recoveryState', 'failureReason'];
+      for (const key of keys) if (Object.hasOwn(patch, key)) record[key] = patch[key];
+      if (patch.event) {
+        record.events.push(redactSecrets(patch.event));
+        if (record.events.length > 200) record.events = record.events.slice(-200);
+      }
+      record.updatedAt = new Date(now).toISOString();
+      tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+        .run(record.status, serialize(record), agentId, taskId);
+      return record;
+    });
+  }
   async function close() {
     if (!readyPromise) return;
     try { await readyPromise; } catch { return; }
@@ -903,6 +1096,7 @@ export function createSqliteAgentStore(options = {}) {
     saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig,
     loadHistory, appendHistory, appendHistoryWithFence, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks,
     requestTaskCancellation, claimTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases, scheduleRecoverableTasks, claimDueTaskRetries, releaseTaskRetryClaim,
+    createDagRun, getDagRun, listDagRuns, listRecoverableDagRuns, claimDagRunLease, renewDagRunLease, releaseDagRunLease, updateDagRunWithFence, updateTaskWithDagLease,
     sendAgentMessage, receiveAgentMessages, claimAgentMessages, renewAgentMessageClaim, releaseAgentMessageClaim, acknowledgeAgentMessage, listRunnableTasks
   };
 }
