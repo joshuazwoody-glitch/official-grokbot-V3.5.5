@@ -1007,3 +1007,39 @@ test('system exposes durable DAG scheduling and returns persisted results after 
   assert.equal(modelCalls, 2);
   assert.equal((await restarted.getTask('dag-agent-b', 'system-dag-child')).status, 'completed');
 });
+
+
+test('system exposes owner-authorized shared task context and large artifact references', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-shared-context-'));
+  const system = createGrokBotSystem({ dataDir, desktopManagerToken: TOKEN });
+  t.after(async () => {
+    await system.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  await system.registerAgent('context-owner', { role: 'developer' });
+  await system.registerAgent('context-reader', { role: 'developer' });
+  await system.agentStore.createTask({
+    agentId: 'context-owner', taskId: 'shared-task', input: 'Generate an artifact'
+  });
+  const artifact = await system.putTaskArtifact(
+    'context-owner', 'shared-task', 'large-output.json',
+    JSON.stringify({ output: 'x'.repeat(100_000) }),
+    { mediaType: 'application/json', provenance: { source: 'model.response' } }
+  );
+  assert.equal(artifact.version, 1);
+  assert.ok(artifact.byteLength > 100_000);
+  await assert.rejects(
+    () => system.getTaskContext('context-reader', 'context-owner', 'shared-task'),
+    { code: 'ARTIFACT_FORBIDDEN' }
+  );
+  await system.grantTaskContext('context-owner', 'shared-task', 'context-reader');
+  const context = await system.getTaskContext('context-reader', 'context-owner', 'shared-task');
+  assert.equal(context.artifacts[0].artifactId, artifact.artifactId);
+  const read = await system.readTaskArtifact('context-reader', artifact.artifactId);
+  assert.equal(read.content.toString('utf8'), JSON.stringify({ output: 'x'.repeat(100_000) }));
+  await system.revokeTaskContext('context-owner', 'shared-task', 'context-reader');
+  await assert.rejects(
+    () => system.readTaskArtifact('context-reader', artifact.artifactId),
+    { code: 'ARTIFACT_FORBIDDEN' }
+  );
+});

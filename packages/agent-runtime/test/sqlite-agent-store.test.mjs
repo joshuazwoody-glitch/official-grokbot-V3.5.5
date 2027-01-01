@@ -740,3 +740,91 @@ test('cancellation and completion races resolve to one terminal task state', asy
     );
   }
 });
+
+
+test('shared task artifacts are versioned, content-addressed, authorized and survive restart', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-shared-task-artifacts-'));
+  let store = createSqliteAgentStore({ dataDir: dir, maxTaskArtifactBytes: 4 * 1024 * 1024 });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'agent-owner', taskId: 'shared-task', input: 'produce a report', status: 'completed' });
+  await store.createTask({ agentId: 'agent-attacker', taskId: 'attacker-task', input: 'not the owner' });
+
+  const first = await store.putTaskArtifact('agent-owner', 'shared-task', 'report.txt', 'version one', {
+    kind: 'context', mediaType: 'text/plain',
+    provenance: { source: 'agent.output', toolId: 'core.echo', apiKey: 'must be redacted' }
+  });
+  const largePayload = Buffer.alloc(1024 * 1024, 0x41);
+  const second = await store.putTaskArtifact('agent-owner', 'shared-task', 'report.txt', largePayload, {
+    kind: 'artifact', mediaType: 'application/octet-stream',
+    provenance: { source: 'model.output', taskId: 'untrusted-task-id' }
+  });
+  assert.equal(first.version, 1);
+  assert.equal(second.version, 2);
+  assert.equal(first.provenance.apiKey, '[REDACTED]');
+  assert.equal(first.provenance.createdBy, 'agent-owner');
+  assert.equal(second.byteLength, largePayload.length);
+  assert.ok(!Object.hasOwn(second, 'content'));
+
+  await assert.rejects(
+    () => store.putTaskArtifact('agent-attacker', 'shared-task', 'spoof.txt', 'no'),
+    { code: 'TASK_NOT_FOUND' }
+  );
+  await assert.rejects(
+    () => store.listTaskArtifacts('agent-reader', 'agent-owner', 'shared-task'),
+    { code: 'ARTIFACT_FORBIDDEN' }
+  );
+  await assert.rejects(
+    () => store.grantTaskContext('agent-attacker', 'shared-task', 'agent-reader'),
+    { code: 'TASK_NOT_FOUND' }
+  );
+
+  assert.equal(await store.grantTaskContext('agent-owner', 'shared-task', 'agent-reader'), true);
+  const context = await store.getTaskContext('agent-reader', 'agent-owner', 'shared-task');
+  assert.equal(context.status, 'completed');
+  assert.equal(context.input, 'produce a report');
+  assert.equal(context.outputAvailableAsArtifact, true);
+  assert.deepEqual(context.artifacts.map((artifact) => artifact.version), [2, 1]);
+  assert.ok(context.artifacts.every((artifact) => !Object.hasOwn(artifact, 'content')));
+  const read = await store.readTaskArtifact('agent-reader', second.artifactId);
+  assert.equal(read.byteLength, largePayload.length);
+  assert.ok(read.content.equals(largePayload));
+
+  assert.equal(await store.revokeTaskContext('agent-owner', 'shared-task', 'agent-reader'), true);
+  await assert.rejects(
+    () => store.readTaskArtifact('agent-reader', second.artifactId),
+    { code: 'ARTIFACT_FORBIDDEN' }
+  );
+
+  await store.close();
+  store = createSqliteAgentStore({ dataDir: dir, maxTaskArtifactBytes: 4 * 1024 * 1024 });
+  const afterRestart = await store.readTaskArtifact('agent-owner', first.artifactId);
+  assert.equal(afterRestart.version, 1);
+  assert.equal(afterRestart.content.toString('utf8'), 'version one');
+  const blobPath = path.join(dir, 'task-artifacts', first.sha256 + '.blob');
+  await fs.writeFile(blobPath, Buffer.from('VERSION TWO'));
+  await assert.rejects(
+    () => store.readTaskArtifact('agent-owner', first.artifactId),
+    { code: 'ARTIFACT_INTEGRITY_ERROR' }
+  );
+});
+
+test('task artifact bounds and metadata names are enforced before storage', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-artifact-bounds-'));
+  const store = createSqliteAgentStore({ dataDir: dir, maxTaskArtifactBytes: 1024 });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await store.createTask({ agentId: 'agent-a', taskId: 'artifact-bounds', input: 'bounds' });
+  await assert.rejects(
+    () => store.putTaskArtifact('agent-a', 'artifact-bounds', '../escape', 'bad'),
+    { code: 'INVALID_ARTIFACT_NAME' }
+  );
+  await assert.rejects(
+    () => store.putTaskArtifact('agent-a', 'artifact-bounds', 'too-large', Buffer.alloc(1025)),
+    { code: 'ARTIFACT_TOO_LARGE' }
+  );
+  await assert.rejects(
+    () => store.putTaskArtifact('agent-a', 'artifact-bounds', 'bad-provenance', 'x', {
+      provenance: { circular: null, secret: 1n }
+    }),
+    { code: 'INVALID_PROVENANCE' }
+  );
+});
