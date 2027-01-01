@@ -307,6 +307,12 @@ test('serves the same-origin dashboard shell and static assets with a strict con
   assert.equal(page.headers.get('x-frame-options'), 'DENY');
   const html = await page.text();
   assert.match(html, /GrokBot/);
+  assert.match(html, /id="view-workspace" class="view active"/);
+  assert.match(html, /id="new-chat"/);
+  assert.match(html, /id="chat-history-list"/);
+  assert.match(html, /data-view="workspace">/);
+  assert.match(html, /id="theme-toggle"/);
+  assert.doesNotMatch(html, /GrokBot Control Room/);
   assert.match(html, /dashboard\.js/);
   assert.match(html, /dashboard\.css/);
   assert.match(html, /workspace-file-form/);
@@ -319,6 +325,10 @@ test('serves the same-origin dashboard shell and static assets with a strict con
   assert.match(script.headers.get('content-type'), /javascript/);
   const scriptSource = await script.text();
   assert.match(scriptSource, /Authorization/);
+  assert.match(scriptSource, /appendChatMessage/);
+  assert.match(scriptSource, /open-history/);
+  assert.match(scriptSource, /grokbot_theme/);
+  assert.match(scriptSource, /\/turn/);
   assert.doesNotThrow(() => new vm.Script(scriptSource), 'dashboard JavaScript must parse');
   assert.match((await fetch(baseUrl + '/dashboard.css')).headers.get('content-type'), /text\/css/);
 
