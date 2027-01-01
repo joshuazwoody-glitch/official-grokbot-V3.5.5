@@ -873,6 +873,7 @@ export async function createDesktopManager(options = {}) {
   return {
     handle,
     getDesktops: () => records.map(safeRecord),
+    volumeBackupDir,
     close: async () => {}
   };
 }
