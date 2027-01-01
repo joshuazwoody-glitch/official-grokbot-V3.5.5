@@ -72,3 +72,47 @@ test('serializes concurrent writes into valid JSONL records', async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+
+test('tool result store refuses symlinked artifact directories and log files', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-tool-store-links-'));
+  const dataDir = path.join(parent, 'store');
+  const outside = path.join(parent, 'outside');
+  await fs.mkdir(dataDir);
+  await fs.mkdir(outside);
+  const outsideFile = path.join(outside, 'audit.jsonl');
+  await fs.writeFile(outsideFile, 'outside-original\\n', 'utf8');
+  const outsideModeBefore = (await fs.stat(outside)).mode & 0o777;
+  const store = createFileToolStore({ dataDir, maxInlineBytes: 128, maxArtifactBytes: 4096 });
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+
+  try {
+    await fs.symlink(outside, path.join(dataDir, 'artifacts'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error?.code)) {
+      t.skip('symlink creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  await assert.rejects(() => store.onResult({
+    traceId: TRACE, agentId: 'agent-a', taskId: 'task-link',
+    ok: true, data: { content: 'x'.repeat(600) }, metadata: { finishedAt: new Date().toISOString() }
+  }), { code: 'STORE_PATH_UNSAFE' });
+  assert.equal(await fs.readFile(outsideFile, 'utf8'), 'outside-original\\n');
+  assert.equal((await fs.stat(outside)).mode & 0o777, outsideModeBefore);
+
+  await fs.rm(path.join(dataDir, 'artifacts'), { recursive: true, force: true });
+  await fs.unlink(path.join(dataDir, 'artifacts')).catch(() => {});
+  const auditPath = path.join(dataDir, 'audit.jsonl');
+  try {
+    await fs.symlink(outsideFile, auditPath, 'file');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error?.code)) return;
+    throw error;
+  }
+  await assert.rejects(() => store.onAudit({
+    agentId: 'agent-a', taskId: 'task-link', toolId: 'core.echo', ok: true
+  }), { code: 'STORE_PATH_UNSAFE' });
+  assert.equal(await fs.readFile(outsideFile, 'utf8'), 'outside-original\\n');
+});

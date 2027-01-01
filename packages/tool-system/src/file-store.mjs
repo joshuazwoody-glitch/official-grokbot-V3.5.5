@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, open, readFile, stat } from 'node:fs/promises';
+import { lstat, mkdir, open } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -73,11 +74,84 @@ export function createFileToolStore(options = {}) {
     throw new TypeError('Invalid file tool-store size limits');
   }
 
+  async function ensureSafeDirectory(directory, mode) {
+    await mkdir(directory, { recursive: true, mode });
+    const before = await lstat(directory);
+    if (!before.isDirectory() || before.isSymbolicLink()) {
+      throw new FileToolStoreError('STORE_PATH_UNSAFE', 'Tool store directories must not be symbolic links');
+    }
+    if (process.platform === 'win32') {
+      // Windows cannot open directory handles through Node's fs.open flags.
+      // Reject links and verify identity; directory ACLs inherit from dataDir.
+      const after = await lstat(directory);
+      if (!after.isDirectory() || after.isSymbolicLink() ||
+          after.dev !== before.dev ||
+          (before.ino !== 0 && after.ino !== 0 && before.ino !== after.ino)) {
+        throw new FileToolStoreError('STORE_PATH_UNSAFE', 'Tool store directory changed during validation');
+      }
+      return;
+    }
+    let handle;
+    try {
+      handle = await open(directory, fsConstants.O_RDONLY |
+        (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0));
+      const opened = await handle.stat();
+      if (!opened.isDirectory() || opened.dev !== before.dev ||
+          (before.ino !== 0 && opened.ino !== 0 && before.ino !== opened.ino)) {
+        throw new FileToolStoreError('STORE_PATH_UNSAFE', 'Tool store directory changed during secure open');
+      }
+      await handle.chmod(mode);
+    } catch (error) {
+      if (error instanceof FileToolStoreError) throw error;
+      throw new FileToolStoreError('STORE_PATH_UNSAFE', 'Tool store directory could not be opened without following links');
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  }
+
   async function ensureDirectories() {
-    await mkdir(dataDir, { recursive: true, mode: 0o700 });
-    await mkdir(artifactsDir, { recursive: true, mode: 0o700 });
-    await chmod(dataDir, 0o700);
-    await chmod(artifactsDir, 0o700);
+    await ensureSafeDirectory(dataDir, 0o700);
+    await ensureSafeDirectory(artifactsDir, 0o700);
+  }
+
+  async function openSafeFile(target, flags, mode = 0o600) {
+    let before = null;
+    try {
+      before = await lstat(target);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    if (before && (!before.isFile() || before.isSymbolicLink())) {
+      throw new FileToolStoreError('STORE_PATH_UNSAFE', 'Tool store files must be regular files, not links or special files');
+    }
+    let handle;
+    try {
+      handle = await open(target, flags | (fsConstants.O_NOFOLLOW ?? 0), mode);
+      const opened = await handle.stat();
+      const after = await lstat(target);
+      if (!opened.isFile() || !after.isFile() || after.isSymbolicLink() ||
+          opened.dev !== after.dev ||
+          (opened.ino !== 0 && after.ino !== 0 && opened.ino !== after.ino) ||
+          (before && (before.dev !== after.dev ||
+            (before.ino !== 0 && after.ino !== 0 && before.ino !== after.ino)))) {
+        throw new FileToolStoreError('STORE_PATH_UNSAFE', 'Tool store file changed during secure open');
+      }
+      await handle.chmod(0o600);
+      return handle;
+    } catch (error) {
+      await handle?.close().catch(() => {});
+      if (error instanceof FileToolStoreError) throw error;
+      if (error?.code === 'ELOOP') {
+        throw new FileToolStoreError('STORE_PATH_UNSAFE', 'Tool store file must not be a symbolic link');
+      }
+      throw error;
+    }
+  }
+
+  async function readSafeFile(target) {
+    const handle = await openSafeFile(target, fsConstants.O_RDONLY);
+    try { return await handle.readFile('utf8'); }
+    finally { await handle.close(); }
   }
 
   async function appendJsonLine(target, record) {
@@ -89,17 +163,12 @@ export function createFileToolStore(options = {}) {
 
     const operation = writeQueue.then(async () => {
       await ensureDirectories();
-      let currentBytes = 0;
+      const handle = await openSafeFile(target, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT);
       try {
-        currentBytes = (await stat(target)).size;
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error;
-      }
-      if (currentBytes + bytes > maxLogBytes) {
-        throw new FileToolStoreError('STORE_CAPACITY', 'Tool execution log reached its configured size limit');
-      }
-      const handle = await open(target, 'a', 0o600);
-      try {
+        const currentBytes = (await handle.stat()).size;
+        if (currentBytes + bytes > maxLogBytes) {
+          throw new FileToolStoreError('STORE_CAPACITY', 'Tool execution log reached its configured size limit');
+        }
         await handle.writeFile(serialized, 'utf8');
         await handle.sync();
       } finally {
@@ -114,7 +183,8 @@ export function createFileToolStore(options = {}) {
     await writeQueue;
     let contents;
     try {
-      contents = await readFile(target, 'utf8');
+      await ensureDirectories();
+      contents = await readSafeFile(target);
     } catch (error) {
       if (error?.code === 'ENOENT') return [];
       throw error;
@@ -134,9 +204,8 @@ export function createFileToolStore(options = {}) {
     }
     await ensureDirectories();
     const target = path.join(artifactsDir, traceId + '.json');
-    const handle = await open(target, 'wx', 0o600);
+    const handle = await openSafeFile(target, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
     try {
-      await handle.chmod(0o600);
       await handle.writeFile(serialized, 'utf8');
       await handle.sync();
     } finally {
@@ -223,10 +292,14 @@ export function createFileToolStore(options = {}) {
     const target = path.join(artifactsDir, traceId + '.json');
     let contents;
     try {
-      contents = await readFile(target, 'utf8');
+      await ensureDirectories();
+      contents = await readSafeFile(target);
     } catch (error) {
       if (error?.code === 'ENOENT') {
         throw new FileToolStoreError('ARTIFACT_MISSING', 'Stored tool artifact is missing');
+      }
+      if (error?.code === 'STORE_PATH_UNSAFE') {
+        throw new FileToolStoreError('ARTIFACT_PATH_UNSAFE', 'Stored tool artifact cannot be read through a link');
       }
       throw error;
     }
