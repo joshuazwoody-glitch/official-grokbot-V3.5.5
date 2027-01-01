@@ -504,7 +504,7 @@ export function createSqliteAgentStore(options = {}) {
       if (terminal.has(record.status) && Object.hasOwn(patch, 'status') && patch.status !== record.status) {
         throw new AgentStoreError(record.status === 'cancelled' ? 'TASK_CANCELLED' : 'TASK_TERMINAL', 'A terminal task state cannot be overwritten');
       }
-      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']), 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) {
+      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) {
         if (Object.hasOwn(patch, key)) record[key] = patch[key];
       }
       if (patch.event) {
@@ -669,7 +669,7 @@ export function createSqliteAgentStore(options = {}) {
       if (terminal.has(record.status) && Object.hasOwn(patch, 'status') && patch.status !== record.status) {
         throw new AgentStoreError(record.status === 'cancelled' ? 'TASK_CANCELLED' : 'TASK_TERMINAL', 'A terminal task state cannot be overwritten');
       }
-      for (const key of ['status', 'output', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) if (Object.hasOwn(patch, key)) record[key] = patch[key];
+      for (const key of ['status', 'output', 'error', 'toolCalls', 'finishedAt', 'heartbeatAt', 'attempt', 'recoveryState', 'retryHistory', 'nextRetryAt', 'failureReason', 'recoveryClaimOwner', 'recoveryClaimExpiresAt']) if (Object.hasOwn(patch, key)) record[key] = patch[key];
       if (patch.event) { record.events.push(redactSecrets(patch.event)); if (record.events.length > 200) record.events = record.events.slice(-200); }
       record.updatedAt = new Date().toISOString();
       tx.prepare('UPDATE tasks SET started_at=?, status=?, record_json=? WHERE agent_id=? AND task_id=?').run(record.startedAt, record.status, serialize(record), agentId, taskId);
