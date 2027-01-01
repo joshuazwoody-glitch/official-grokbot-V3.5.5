@@ -272,6 +272,7 @@ export function createFileAgentStore(options = {}) {
       dependencies: safeDependencies,
       attempt,
       maxAttempts,
+      autoRecover: task.autoRecover !== false,
       events: []
     };
     try {

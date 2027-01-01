@@ -171,7 +171,8 @@ export function createAgentRuntime(options = {}) {
       dependencies: request.dependencies ?? [],
       assignedRole: request.assignedRole ?? request.agentConfig?.role ?? null,
       attempt: request.attempt ?? 1,
-      maxAttempts: request.maxAttempts ?? taskMaxAttempts
+      maxAttempts: request.maxAttempts ?? taskMaxAttempts,
+      autoRecover: request.autoRecover !== false
     };
     const initialHistory = [{ role: 'user', content: request.input }];
     try {

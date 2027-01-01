@@ -235,7 +235,7 @@ export function createAgentOrchestrator(options = {}) {
             signal: controller.signal,
             parentTask: { agentId: coordinatorAgentId, taskId: parentTaskId },
             dependencies, assignedRole: input.role, attempt: index + 1, maxAttempts,
-            agentConfig: candidateConfigs[index]
+            agentConfig: candidateConfigs[index], autoRecover: false
           });
           if (!result?.ok || result.status !== 'completed') {
             failure = {

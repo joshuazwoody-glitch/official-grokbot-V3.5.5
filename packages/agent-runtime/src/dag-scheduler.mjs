@@ -84,7 +84,7 @@ export function createDagScheduler(options = {}) {
       const task = {
         agentId: node.agentId, taskId: node.taskId, input: node.input, status: 'queued',
         dependencies: node.dependencies, assignedRole: node.assignedRole ?? config.role ?? null,
-        attempt: 1, maxAttempts: 1
+        attempt: 1, maxAttempts: 1, autoRecover: false
       };
       if (typeof store.createTaskWithHistory === 'function') {
         await store.createTaskWithHistory(task, node.agentId, [{ role: 'user', content: node.input }]);

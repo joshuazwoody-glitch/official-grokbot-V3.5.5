@@ -182,7 +182,8 @@ function makeTaskRecord(task) {
     assignedRole: typeof task.assignedRole === 'string' ? task.assignedRole : null,
     parentTask, dependencies: safeDependencies, attempt, maxAttempts, events: [],
     recoveryState: task.recoveryState ?? 'none', retryHistory: [], nextRetryAt: null,
-    failureReason: null, recoveryClaimOwner: null, recoveryClaimExpiresAt: null
+    failureReason: null, recoveryClaimOwner: null, recoveryClaimExpiresAt: null,
+    autoRecover: task.autoRecover !== false
   };
 }
 
@@ -654,6 +655,23 @@ export function createSqliteAgentStore(options = {}) {
           .get(row.agent_id, row.task_id, now);
         if (liveLease) continue;
         const reason = String(record.error ?? record.failureReason ?? 'Task execution did not complete').slice(0, 1000);
+        if (record.autoRecover === false) {
+          record.status = 'manual_review';
+          record.recoveryState = 'manual_review';
+          record.failureReason = reason;
+          record.error = 'Automatic retry is disabled for this orchestrated task; reconcile its parent workflow before continuing.';
+          record.nextRetryAt = null;
+          record.retryHistory = [...(record.retryHistory ?? []), {
+            attempt: record.attempt ?? 1, decision: 'manual_review', reason, decidedAt: new Date(now).toISOString()
+          }].slice(-20);
+          record.events = [...(record.events ?? []), {
+            type: 'task.recovery_manual_review', at: new Date(now).toISOString(), reason: 'automatic-recovery-disabled'
+          }].slice(-200);
+          tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?')
+            .run(record.status, serialize(record), row.agent_id, row.task_id);
+          scheduled.push({ agentId: row.agent_id, taskId: row.task_id, status: 'manual_review' });
+          continue;
+        }
         const sideEffect = (record.toolCalls ?? 0) > 0 || (record.events ?? []).some((event) => event?.type === 'tool.execution_committed');
         const at = new Date(now).toISOString();
         if (sideEffect) {
