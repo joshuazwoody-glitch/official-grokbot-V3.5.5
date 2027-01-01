@@ -955,3 +955,55 @@ test('safe interrupted model-only work automatically retries after a complete sy
   assert.equal(history.filter((item) => item.role === 'user' && item.content === 'Finish this model-only task').length, 1);
   assert.ok(history.some((item) => item.content?.[0]?.text === 'Recovered without replaying external actions.'));
 });
+
+
+test('system exposes durable DAG scheduling and returns persisted results after restart', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-system-dag-'));
+  let modelCalls = 0;
+  const model = {
+    respond: async (request) => {
+      modelCalls++;
+      return {
+        output: [{
+          type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'DAG node completed.' }]
+        }]
+      };
+    }
+  };
+  const first = createGrokBotSystem({
+    dataDir, desktopManagerToken: TOKEN, model,
+    taskRecoveryIntervalMs: 500
+  });
+  await first.registerAgent('dag-agent-a', { role: 'developer' });
+  await first.registerAgent('dag-agent-b', { role: 'developer' });
+  const dag = [
+    { agentId: 'dag-agent-a', taskId: 'system-dag-root', input: 'root work' },
+    { agentId: 'dag-agent-b', taskId: 'system-dag-child', input: 'child work', dependencies: [
+      { agentId: 'dag-agent-a', taskId: 'system-dag-root' }
+    ] }
+  ];
+  const result = await first.scheduleDag(dag, { dagRunId: 'system-persistent-dag' });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.ok, true);
+  assert.equal(modelCalls, 2);
+  const saved = await first.listDagRuns();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].status, 'completed');
+  await first.close();
+
+  const restarted = createGrokBotSystem({
+    dataDir, desktopManagerToken: TOKEN, model,
+    taskRecoveryIntervalMs: 500
+  });
+  t.after(async () => {
+    await restarted.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const report = await restarted.initialize();
+  assert.deepEqual(report.restoredAgents, ['dag-agent-a', 'dag-agent-b']);
+  const resumed = await restarted.resumeDag('system-persistent-dag');
+  assert.equal(resumed.status, 'completed');
+  assert.equal(modelCalls, 2);
+  assert.equal((await restarted.getTask('dag-agent-b', 'system-dag-child')).status, 'completed');
+});
