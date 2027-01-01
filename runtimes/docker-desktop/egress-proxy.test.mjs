@@ -126,3 +126,47 @@ test('proxy exposes a loopback health endpoint without granting destination acce
   });
   assert.equal(deniedStatus, 403);
 });
+
+test('DNS answers are revalidated on every request and malformed or mapped answers fail closed', async () => {
+  const rules = normalizeEgressPolicy([{ host: 'example.com', ports: [443] }]);
+  let calls = 0;
+  const changingLookup = async () => {
+    calls += 1;
+    return calls === 1
+      ? [{ address: '93.184.216.34', family: 4 }]
+      : [{ address: '::ffff:7f00:1', family: 6 }];
+  };
+  assert.equal((await authorizeDestination('example.com', 443, rules, changingLookup)).address, '93.184.216.34');
+  await assert.rejects(() => authorizeDestination('example.com', 443, rules, changingLookup),
+    { code: 'EGRESS_ADDRESS_DENIED' });
+  assert.equal(calls, 2);
+
+  for (const answers of [
+    [{ address: '93.184.216.34', family: 6 }],
+    [{ address: 'not-an-ip', family: 4 }],
+    [{ address: '93.184.216.34' }],
+    [null]
+  ]) {
+    await assert.rejects(() => authorizeDestination('example.com', 443, rules, async () => answers),
+      { code: 'EGRESS_ADDRESS_DENIED' });
+  }
+});
+
+test('DNS timeout fails closed without waiting for an unresponsive resolver', async () => {
+  const rules = normalizeEgressPolicy([{ host: 'example.com', ports: [443] }]);
+  await assert.rejects(
+    () => authorizeDestination('example.com', 443, rules, () => new Promise(() => {}), 15),
+    { code: 'EGRESS_DNS_FAILED' }
+  );
+});
+
+test('redirect targets are independently checked against hostname and port policy', async () => {
+  const rules = normalizeEgressPolicy([{ host: 'allowed.example', ports: [80, 443] }]);
+  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const first = await authorizeDestination('allowed.example', 80, rules, publicLookup);
+  assert.equal(first.address, '93.184.216.34');
+  await assert.rejects(
+    () => authorizeDestination('redirected.example', 443, rules, publicLookup),
+    { code: 'EGRESS_DENIED' }
+  );
+});

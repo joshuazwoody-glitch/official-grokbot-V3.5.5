@@ -130,7 +130,7 @@ export function isPublicAddress(address) {
   return false;
 }
 
-export async function authorizeDestination(host, port, rules, lookup = dns.lookup) {
+export async function authorizeDestination(host, port, rules, lookup = dns.lookup, lookupTimeoutMs = 3000) {
   if (!Number.isInteger(port) || ![80, 443].includes(port) ||
       !hostnameAllowed(host, rules) ||
       !rules.some((rule) => hostnameAllowed(host, [rule]) && rule.ports.includes(port))) {
@@ -139,20 +139,39 @@ export async function authorizeDestination(host, port, rules, lookup = dns.looku
     throw error;
   }
   let answers;
+  let timeout;
   try {
-    answers = await lookup(host, { all: true, verbatim: true });
+    if (!Number.isInteger(lookupTimeoutMs) || lookupTimeoutMs < 1 || lookupTimeoutMs > 30_000) {
+      throw new TypeError('Invalid DNS lookup timeout');
+    }
+    answers = await Promise.race([
+      Promise.resolve().then(() => lookup(host, { all: true, verbatim: true })),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          const error = new Error('Destination DNS lookup timed out');
+          error.code = 'EGRESS_DNS_FAILED';
+          reject(error);
+        }, lookupTimeoutMs);
+        timeout.unref?.();
+      })
+    ]);
   } catch {
-    const error = new Error('Destination DNS lookup failed');
+    const error = new Error('Destination DNS lookup failed or timed out');
     error.code = 'EGRESS_DNS_FAILED';
     throw error;
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
   if (!Array.isArray(answers) || answers.length === 0) {
     const error = new Error('Destination DNS lookup returned no addresses');
     error.code = 'EGRESS_DNS_FAILED';
     throw error;
   }
-  if (answers.some((entry) => !entry || !isPublicAddress(entry.address))) {
-    const error = new Error('Destination resolved to a prohibited or non-public address');
+  if (answers.some((entry) => !entry || typeof entry !== 'object' ||
+      !['4', '6'].includes(String(entry.family)) ||
+      net.isIP(entry.address) !== Number(entry.family) ||
+      !isPublicAddress(entry.address))) {
+    const error = new Error('Destination resolved to a malformed, prohibited or non-public address');
     error.code = 'EGRESS_ADDRESS_DENIED';
     throw error;
   }
