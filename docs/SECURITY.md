@@ -99,7 +99,7 @@ Disable compromised tool/server, revoke credentials, stop affected desktops, pre
 - Artifact blobs are created with restrictive mode at open time. Do not perform a later pathname-based chmod after closing the file handle.
 - Regression coverage verifies that a pre-existing symlink is rejected and its external target's permissions and contents remain unchanged.
 
-The Windows directory-handle approach initially failed on a normal directory in CI. It was replaced with the Windows-compatible validation path. The latest source change also removed the post-close pathname chmod race. Full CI for the latest source is pending; this section records implementation, not an accepted end-to-end security audit.
+An initial POSIX-style directory-handle implementation failed on Windows CI and was corrected to use pre/post file-identity checks on Windows. Windows checks narrow but do not eliminate kernel-level path-swap races. The POSIX path uses O_NOFOLLOW and a verified directory handle. The current implementation and regression suite passed cross-platform CI in workflows 53148508067 and 53149000427.
 
 
 ## Security fixes and acceptance evidence — 2027-01-01
@@ -109,8 +109,17 @@ The Windows directory-handle approach initially failed on a normal directory in 
 - MCP stdio: canonical realpath checks prevent a working-directory symlink from resolving outside approved roots.
 - Desktop state: restored records must use manager-derived container/network/volume names and match configured image, valid ports and uniqueness constraints.
 - Messaging: registered sender and recipient checks, sender-owned task references, task-aware duplicate checks and secret-like payload redaction.
-- Backup: offline-only, rejects symlinked source entries and live SQLite WAL/SHM/journal sidecars, hashes all files, validates SQLite integrity/foreign keys and verifies referenced shared-artifact blobs. Restore uses a new target and fails closed on modified or incomplete backups.
-- GitHub CI run 53143033722 passed Linux/Windows software suites, exact minimum Node.js jobs, Docker image build, live noVNC/Playwright, two-container isolation/recovery and npm audit (zero moderate-or-higher vulnerabilities).
+- Backup: offline-only, rejects symlinked and hard-linked source files, rejects live SQLite WAL/SHM/journal sidecars, hashes all files, validates SQLite integrity/foreign keys, verifies referenced shared-artifact blobs, and checks manifest permission modes. Physical-path canonicalization prevents symlinked parent directories from bypassing source/destination and backup/restore containment checks. Restore uses a new target and fails closed on modified or incomplete backups.
+- MCP stdio: a real child-process regression verifies that only approved platform variables and explicitly referenced secret values enter the child environment. Parent-only secrets are not inherited; resolver-returned undeclared variables are rejected.
+- GitHub CI run 53148508067 passed the hard-link/mode/path backup tests, Linux/Windows software suites, exact minimum Node.js jobs, Docker image build, live noVNC, two-container isolation/recovery and dependency audit. Follow-up run 53149000427 passed the real MCP child-process environment isolation regression on Linux and Windows, all software suites, both exact Node.js 22.22.3 jobs, Docker/noVNC, two-container recovery and npm audit (zero vulnerabilities).
+
+## Backup and MCP regression details — verified 2027-01-01
+
+- Backup source files are checked for link count before and after open/copy; hard-linked files are rejected so an external file cannot be silently pulled into the selected backup tree.
+- The manifest records file mode bits as well as SHA-256 and size. Verification and restoration now compare all three; POSIX mode-tampering regression tests fail closed. Windows ACL semantics are not equivalent to POSIX permission bits.
+- Backup and restore containment resolves the physical path of existing parents, appends missing nested components in path order, and rechecks after creating parent directories. Regression tests cover symlinked parent aliases and nested new backup/restore parent paths.
+- MCP stdio receives a small platform-variable allowlist plus only secret values that correspond to configured environment references. A real spawned child test proves unrelated parent secrets are absent and rejects unreferenced environment keys.
+- Full current-source CI: [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) — SUCCESS on Linux and Windows, with exact Node.js 22.22.3 jobs, Docker/noVNC, two-container recovery and npm audit.
 
 ## Remaining security boundaries
 

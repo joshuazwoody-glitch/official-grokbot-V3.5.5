@@ -191,3 +191,39 @@ Current verified commit: `ad70322720911326795b9c474e0d3939c025aac2`.
 | Full dashboard user-flow browser E2E | NOT RUN | Current Playwright smoke tests the real browser/CDP connection and basic browser interactions |
 | Live cloud-provider credential/model availability | NOT RUN | Provider protocol tests use controlled responses |
 | Power-loss fault injection and external side-effect exactly-once reconciliation | NOT RUN | Filesystem/SQLite recovery tests do not establish arbitrary external transaction guarantees |
+
+
+## Current security and backup checkpoint — 2027-01-01
+
+Current branch HEAD: `c4dd26f0e2735baef7f069e802a48505ef822ddb`.
+
+[GitHub Actions run 53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) — **SUCCESS**. Every job passed.
+
+- Linux software groups: PASS; agent-runtime unit group 128/128 passed, agent system group passed, runtime host and MCP supervisor groups passed.
+- Windows runtime groups: PASS; PowerShell validation and all software groups passed. The Windows agent-runtime unit suite reported 127 passed, 0 failed, and one platform-specific skip.
+- Exact Node.js 22.22.3 agent-runtime unit/system jobs: PASS on Ubuntu and Windows.
+- Dependency audit: `npm audit --audit-level=moderate` — `found 0 vulnerabilities`.
+- Docker desktop image build: PASS.
+- Live noVNC/Playwright desktop smoke: PASS.
+- Real two-container isolation/recovery smoke: PASS.
+- New MCP stdio child-process environment regression: PASS on Linux and Windows. An explicitly referenced secret reached the child; an unrelated parent-only secret did not; unreferenced environment resolver output was rejected.
+
+### Backup security follow-up
+
+- Commit `ff048aa7e91bab8dfc81951d6c7dcf47bf082fd1`: reject hard-linked backup source/manifest files and verify file modes during backup verification and restore. Regression tests cover hard-link escapes and POSIX permission tampering. Full workflow [53148151338](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53148151338) passed.
+- Commit `651b4e969d746434528540aaa3e6533a508561f2`: resolve physical parent paths before applying backup/restore containment checks.
+- Commit `1f324898863286ebcc247b79eefeaf7efd271743`: correct missing nested component order in physical-path resolution.
+- Commit `833d79dc6a0328d3766b77559709318d3e24172b`: add regression coverage for new nested backup/restore parent directories. Full workflow [53148508067](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53148508067) passed.
+- Commit `c4dd26f0e2735baef7f069e802a48505ef822ddb`: prove MCP child environment/secret isolation through a real stdio child process. Full workflow [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) passed.
+
+### Boundaries still not accepted
+
+| Acceptance item | Status |
+|---|---|
+| Actual Windows 11/Docker Desktop host install, interactive viewer/takeover, port conflicts, stop/start/update rollback | NOT RUN on the user's host |
+| Docker named home-volume backup/restore | NOT IMPLEMENTED |
+| Full model-driven coordinator/specialist scenario across independent agent processes and containers, including a worker crash and final assembly | NOT RUN; current real two-container smoke proves isolation and container recovery, not the full model-led workflow |
+| Full dashboard user-flow browser E2E | NOT RUN; Playwright smoke covers real Chromium/CDP and basic browser interactions |
+| Egress destination-pinning proxy/firewall for shell and browser | NOT IMPLEMENTED |
+| Hardened microVM isolation for hostile workloads | NOT IMPLEMENTED; Docker shares the host kernel and Chromium uses no-sandbox |
+| Power-loss fault injection and exactly-once external side-effect reconciliation | NOT RUN / not guaranteed by the local task store |

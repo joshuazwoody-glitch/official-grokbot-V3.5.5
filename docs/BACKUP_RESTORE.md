@@ -6,7 +6,7 @@ GrokBot's application data is stored under the configured data directory. It con
 
 **Stop GrokBot before making a backup.** Close the runtime host/system so SQLite connections are closed, stop the desktop manager, and stop any process that writes to the data directory. The backup tool deliberately does not attempt a live SQLite snapshot. It copies the configured data directory as a consistent offline filesystem snapshot, then checks each copied SQLite database with both `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
 
-The backup command protects against symlinked source files and directories, stores a SHA-256 digest and size for each file, writes into a uniquely named staging directory, verifies the staging backup, and publishes the final directory by rename. A backup without a valid manifest is treated as incomplete.
+The backup command rejects symlinked and hard-linked source files, records a SHA-256 digest, size and mode for each file, writes into a uniquely named staging directory, verifies the staging backup, and publishes the final directory by rename. It resolves physical parent paths before checking that the destination is outside the source tree, including when an ancestor is a symlink or junction. Verification and restore compare path, size, digest and mode. A backup without a valid manifest is treated as incomplete.
 
 ## Commands
 
@@ -27,7 +27,7 @@ npm run data:backup -- restore "D:\GrokBotBackups\snapshot-2027-01-01" "C:\GrokB
 npm run data:backup -- recover-incomplete "D:\GrokBotBackups"
 ```
 
-The backup destination must not already exist and must be outside the source directory. Restore refuses to overwrite an existing target. Restore verifies the manifest and all file hashes before publishing the restored directory. It checks restored SQLite databases again before the target directory becomes visible.
+The backup destination must not already exist and must be outside the physical source directory. Restore refuses to overwrite an existing target and rejects a target whose physical parent path resolves inside the backup. Both operations resolve existing parent directories through realpath and recheck containment after creating missing parents. Restore verifies the manifest, file hashes, file modes and SQLite databases before publishing the restored directory.
 
 ## What's included and what is not
 
@@ -35,7 +35,7 @@ The tool backs up exactly the directory passed as its source. Include the config
 
 **Docker named home volumes are not included by this filesystem backup.** The desktop manager records the volume names in its state file, but the volume contents live in Docker's volume store. Back up those volumes separately using an approved Docker-volume backup procedure before considering desktop workspaces recoverable. This repository does not yet automate those volume snapshots.
 
-Provider API keys held only in environment variables or an external secret manager are not copied. Preserve the corresponding secret-store backup or configuration separately, using the secret provider's own secure procedure. Backup folders may contain private conversations, source code, and tool outputs; keep them on an access-controlled disk and encrypt the backup volume or archive with an independently managed key.
+Provider API keys held only in environment variables or an external secret manager are not copied. The backup tool copies files beneath the exact source directory byte-for-byte; it does not scan arbitrary configuration files for secrets or redact their contents. Do not place raw API keys, .env files, private keys or other credentials under the selected data directory unless you deliberately intend to back them up. Preserve external secret-store configuration separately using the provider's secure procedure. Backup folders may contain private conversations, source code and tool outputs; keep them on an access-controlled disk and encrypt the backup volume or archive with an independently managed key.
 
 ## Recovery guarantees and boundaries
 
@@ -45,3 +45,11 @@ Provider API keys held only in environment variables or an external secret manag
 - This is an offline local backup, not a point-in-time live backup, remote replication system, or protection against a compromised host.
 - Windows filesystem semantics do not provide the same POSIX directory-handle guarantees. Source symlinks are rejected, but the source must be stopped and protected from concurrent local modification during backup.
 - CI exercises backup and restore on GitHub-hosted Linux and Windows runners. It does not prove a backup of the user's actual Windows 11/Docker Desktop named volumes.
+
+
+## Additional integrity checks — verified 2027-01-01
+
+- Hard-linked files are rejected during source copying and backup verification so a file alias outside the chosen data tree cannot be silently included.
+- The manifest's per-file mode bits are verified alongside SHA-256 and size. POSIX mode tampering is tested; Windows ACLs have distinct semantics and are not claimed to be equivalent.
+- Symlinked parent directories cannot bypass backup/restore containment checks; tests cover physical aliases and creating new nested destination/restore parents.
+- Full cross-platform CI [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) passed, including backup tests on Linux and Windows.

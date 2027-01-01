@@ -6,9 +6,21 @@ Last updated: 2027-01-01.
 
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
-- Current branch HEAD at documentation update: `ad70322720911326795b9c474e0d3939c025aac2`
+- Current branch HEAD at documentation update: `c4dd26f0e2735baef7f069e802a48505ef822ddb`
 - Latest completed full CI: [53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722) — SUCCESS on Linux and Windows, exact Node.js 22.22.3 on both, Docker image build, live noVNC/Playwright CDP smoke, real two-container isolation/recovery and dependency audit (zero vulnerabilities at moderate threshold).
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
+
+## Current verification checkpoint — 2027-01-01
+
+- Branch HEAD: `c4dd26f0e2735baef7f069e802a48505ef822ddb`.
+- Full workflow [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427): SUCCESS.
+- Linux and Windows software suites: PASS.
+- Exact Node.js 22.22.3 unit/system jobs on Ubuntu and Windows: PASS.
+- Dependency audit: `npm audit --audit-level=moderate` returned `found 0 vulnerabilities`.
+- Docker image build, live X11/noVNC smoke, and real two-container isolation/recovery smoke: PASS.
+- MCP supervisor suite includes a real stdio child-process environment test: declared secret refs are passed, parent-only secrets are not inherited, and undeclared resolver keys are rejected.
+- Backup regression coverage includes hard-link rejection, file mode integrity checks, physical-path containment for symlinked parent directories, and nested new backup/restore destination paths.
+- PR #1 remains open, draft, and unmerged.
 
 ## Implemented foundations
 
@@ -18,7 +30,7 @@ Last updated: 2027-01-01.
 - File-backed tool execution/audit store with JSONL persistence, redaction, task-linked queries, result artifacts, integrity hashes and agent-scoped access.
 - Agent runtime, transactional SQLite-backed agent store (default), legacy JSON import with SHA-256 manifests/conflict preservation, explicit file-store fallback, role profiles, bounded coordinator-to-specialist delegation, durable worker leases/fencing/heartbeats, cross-process cancellation, conservative side-effect retry boundaries, leased durable agent messaging, and dependency-aware DAG scheduling.
 - Desktop screenshot/input tools, Playwright browser tools, per-agent filesystem tools and an opt-in isolated terminal adapter routed through the central registry.
-- MCP supervisor and registry bridge with authorization proof and approval integration. Live transport and credential-vault acceptance remains separate.
+- MCP supervisor and registry bridge with authorization proof and approval integration. Stdio launch requires explicit trusted-host acknowledgement, absolute executable path, fixed args, a canonical realpath cwd allowlist, and a narrow child environment. A real Linux/Windows child-process test proves explicit secret-ref delivery and parent-secret non-inheritance. Live external server credentials/OAuth provider acceptance remains separate.
 - Multi-provider router for OpenAI, Anthropic, Google/Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and Ollama. Model capabilities are explicitly configured; keys come from environment variables; Ollama is keyless by default. Protocol tests use stubs and do not prove live vendor credentials or availability.
 - Same-origin runtime-host dashboard with authenticated API integration for agent management, chat, providers/models, tasks, tools, MCP, approvals, workspace operations and desktop viewer links.
 - Windows batch launchers and PowerShell install/start/stop/status/update scripts.
@@ -41,7 +53,7 @@ This is automated GitHub-hosted CI evidence. It is not proof of operation on the
 - MCP stdio working-directory authorization resolves candidate and allowlist roots to canonical real paths, rejecting symlink escape paths.
 - Persisted desktop records are accepted only when Docker resource names, image, ports, UUIDs and uniqueness match manager-generated values.
 - Durable messages require registered senders and recipients, sender ownership of referenced tasks, include task identity in duplicate checks and redact secret-like payload fields.
-- Offline backup/restore rejects symlinked source entries and live SQLite journal sidecars, hashes every file, checks SQLite integrity/foreign keys and verifies referenced shared-artifact blobs.
+- Offline backup/restore rejects symlinked and hard-linked source entries and live SQLite journal sidecars; hashes every file; checks SQLite integrity/foreign keys and referenced shared-artifact blobs; verifies file modes; and enforces physical-path containment through symlinked parents.
 - The live two-container CI acceptance verifies per-agent networks/volumes, no host bind mounts, privilege/resource settings, cross-agent workspace denial, and persistent home recovery after killing and restarting a real Docker container.
 - Full latest-source CI passed in [53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722), including Linux/Windows suites, exact minimum Node.js jobs, Docker/noVNC/Playwright, two-container acceptance, and npm audit.
 

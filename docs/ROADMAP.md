@@ -18,9 +18,9 @@
 
 Branch: `phase-0-docs-desktop-poc`
 
-Current implementation HEAD at documentation update: `ad70322720911326795b9c474e0d3939c025aac2`.
+Current implementation HEAD at documentation update: `c4dd26f0e2735baef7f069e802a48505ef822ddb`.
 
-Latest completed full CI: [53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722) — **SUCCESS**. Linux software suites, Docker image build, live X11/noVNC and Playwright CDP browser smoke, and a real two-container isolation/recovery test passed. Windows full software suites and PowerShell checks passed. Exact Node.js 22.22.3 unit/system tests passed on Ubuntu and Windows. A separate dependency-audit job ran npm audit at moderate severity and reported zero vulnerabilities.
+Latest completed full CI: [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) — **SUCCESS** on commit `c4dd26f0e2735baef7f069e802a48505ef822ddb`. Linux/Windows software suites, exact Node.js 22.22.3 jobs on both platforms, dependency audit (zero vulnerabilities), Docker image build, live noVNC smoke, and real two-container isolation/recovery all passed. The MCP supervisor suite includes a real child-process test proving environment/secret allowlisting.
 
 This is GitHub-hosted CI evidence. It does not prove operation on the user's physical Windows 11/Docker Desktop host, real cloud-provider credentials, Docker named-volume backup/restore, or a complete coordinator-led task executed by independent model-driven agents inside containers.
 
@@ -83,3 +83,12 @@ Security fixes verified in the current branch include canonical realpath enforce
 The Linux integration test creates two manager-owned Docker desktops and confirms per-agent network/volume separation, no host bind mounts, restricted privileges/resources, cross-agent filesystem denial, container kill/restart and persistent home data. A Playwright smoke drives real Chromium through the loopback CDP relay. These results do not make Docker a hostile-code boundary: containers share the host kernel, Chromium uses no-sandbox, CDP/noVNC have no per-viewer authentication proxy, and terminal/browser egress still needs a destination-pinning proxy. Filesystem backup does not include Docker named home volumes or externally managed secrets.
 
 PR #1 remains open, draft and unmerged.
+
+
+## Backup security follow-up — 2027-01-01
+
+- Backup source and manifest files reject hard links, in addition to symlinks and special files.
+- File verification and clean restore compare path, size, SHA-256 and recorded mode bits. POSIX mode checks have explicit tampering regression coverage; Windows ACLs are platform-specific.
+- Backup and restore destination containment is based on resolved physical parent directories, including symlinked ancestors and new nested parent directories.
+- Tests cover hard-link escape attempts, modified permissions, symlinked-parent containment, and nested backup/restore destinations.
+- Current full CI [53149000427](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53149000427) passed on Linux/Windows and includes live Docker/noVNC/two-container smoke and a real MCP child environment-isolation test.
