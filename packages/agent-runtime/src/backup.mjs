@@ -1,0 +1,350 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
+import { chmod, copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+
+const MANIFEST = 'manifest.json';
+const FORMAT = 'grokbot-backup';
+const VERSION = 1;
+
+export class BackupError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'BackupError';
+    this.code = code;
+  }
+}
+
+function inside(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function normalizeManifestPath(value) {
+  if (typeof value !== 'string' || !value || value.includes('\\') || value.includes('\0') ||
+      value.startsWith('/') || /^[A-Za-z]:/.test(value)) {
+    throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest contains an invalid relative file path');
+  }
+  const parts = value.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) {
+    throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest contains path traversal');
+  }
+  return parts;
+}
+
+async function assertRealDirectory(directory, code) {
+  let entry;
+  try { entry = await lstat(directory); }
+  catch (error) { throw new BackupError(code, String(error?.message ?? error).slice(0, 300)); }
+  if (!entry.isDirectory() || entry.isSymbolicLink()) {
+    throw new BackupError(code, 'Backup paths must be real directories, not symbolic links');
+  }
+  return entry;
+}
+
+async function listFiles(root, relativeRoot = '') {
+  const rootStat = await assertRealDirectory(root, 'BACKUP_SOURCE_UNSAFE');
+  void rootStat;
+  const files = [];
+  async function visit(directory, prefix) {
+    const names = (await readdir(directory)).sort();
+    for (const name of names) {
+      const source = path.join(directory, name);
+      const relativeName = prefix ? prefix + '/' + name : name;
+      const entry = await lstat(source);
+      if (entry.isSymbolicLink()) {
+        throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source contains a symbolic link: ' + relativeName);
+      }
+      if (entry.isDirectory()) {
+        await visit(source, relativeName);
+      } else if (entry.isFile()) {
+        files.push({ source, path: relativeName, size: entry.size, mode: entry.mode & 0o777 });
+      } else {
+        throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source contains a non-regular file: ' + relativeName);
+      }
+    }
+  }
+  await visit(root, relativeRoot);
+  return files;
+}
+
+async function copyTree(source, destination) {
+  await assertRealDirectory(source, 'BACKUP_SOURCE_UNSAFE');
+  await mkdir(destination, { recursive: true, mode: 0o700 });
+  const entries = (await readdir(source)).sort();
+  for (const name of entries) {
+    const from = path.join(source, name);
+    const to = path.join(destination, name);
+    const entry = await lstat(from);
+    if (entry.isSymbolicLink()) {
+      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source contains a symbolic link: ' + name);
+    }
+    if (entry.isDirectory()) {
+      await copyTree(from, to);
+      if (process.platform !== 'win32') await chmod(to, entry.mode & 0o777);
+    } else if (entry.isFile()) {
+      await mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
+      await copyFile(from, to, fsConstants.COPYFILE_EXCL);
+      if (process.platform !== 'win32') await (await import('node:fs/promises')).chmod(to, entry.mode & 0o777);
+    } else {
+      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source contains a non-regular file: ' + name);
+    }
+  }
+}
+
+async function sha256File(filename) {
+  const before = await lstat(filename);
+  if (!before.isFile() || before.isSymbolicLink()) {
+    throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup files must be regular files, not links');
+  }
+  let handle;
+  try {
+    handle = await open(filename, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const opened = await handle.stat();
+    const after = await lstat(filename);
+    if (!opened.isFile() || !after.isFile() || after.isSymbolicLink() ||
+        opened.dev !== after.dev ||
+        (opened.ino !== 0 && after.ino !== 0 && opened.ino !== after.ino) ||
+        before.dev !== after.dev ||
+        (before.ino !== 0 && after.ino !== 0 && before.ino !== after.ino)) {
+      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup file changed during secure open');
+    }
+    const hash = createHash('sha256');
+    const buffer = Buffer.alloc(1024 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (!bytesRead) break;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    return hash.digest('hex');
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function collectManifestFiles(dataDirectory) {
+  const files = await listFiles(dataDirectory);
+  const result = [];
+  for (const entry of files) {
+    result.push({
+      path: entry.path,
+      size: entry.size,
+      mode: entry.mode,
+      sha256: await sha256File(entry.source)
+    });
+  }
+  return result.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+async function checkSqliteIntegrity(dataDirectory, files) {
+  const databases = files.filter((file) => /\.(?:sqlite|sqlite3|db)$/i.test(file.path));
+  for (const file of databases) {
+    const absolute = path.join(dataDirectory, ...normalizeManifestPath(file.path));
+    let database;
+    try {
+      database = new DatabaseSync(absolute, { readOnly: true });
+      const result = database.prepare('PRAGMA integrity_check').get();
+      if (result?.integrity_check !== 'ok') {
+        throw new BackupError('BACKUP_SQLITE_CORRUPT', 'SQLite integrity check failed for ' + file.path);
+      }
+      const foreignKeyErrors = database.prepare('PRAGMA foreign_key_check').all();
+      if (foreignKeyErrors.length) {
+        throw new BackupError('BACKUP_SQLITE_CORRUPT', 'SQLite foreign-key check failed for ' + file.path);
+      }
+    } catch (error) {
+      if (error instanceof BackupError) throw error;
+      throw new BackupError('BACKUP_SQLITE_INVALID', 'Cannot verify SQLite database ' + file.path + ': ' + String(error?.message ?? error).slice(0, 300));
+    } finally {
+      try { database?.close(); } catch {}
+    }
+  }
+  return databases.map((file) => file.path);
+}
+
+async function readManifest(backupDirectory) {
+  await assertRealDirectory(backupDirectory, 'BACKUP_NOT_FOUND');
+  const manifestPath = path.join(backupDirectory, MANIFEST);
+  let handle;
+  try {
+    handle = await open(manifestPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const entry = await handle.stat();
+    if (!entry.isFile() || entry.size > 16 * 1024 * 1024) {
+      throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest must be a regular file no larger than 16 MiB');
+    }
+    const after = await lstat(manifestPath);
+    if (after.isSymbolicLink() || !after.isFile() ||
+        after.dev !== entry.dev || (entry.ino !== 0 && after.ino !== 0 && entry.ino !== after.ino)) {
+      throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest path changed during open');
+    }
+    const value = JSON.parse(await handle.readFile('utf8'));
+    if (value?.format !== FORMAT || value.version !== VERSION ||
+        !Array.isArray(value.files) || !Number.isFinite(Date.parse(value.createdAt))) {
+      throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest format or metadata is invalid');
+    }
+    const seen = new Set();
+    for (const file of value.files) {
+      normalizeManifestPath(file?.path);
+      if (seen.has(file.path) || !Number.isInteger(file.size) || file.size < 0 ||
+          !Number.isInteger(file.mode) || file.mode < 0 || file.mode > 0o777 ||
+          typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256)) {
+        throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest contains an invalid or duplicate file record');
+      }
+      seen.add(file.path);
+    }
+    return value;
+  } catch (error) {
+    if (error instanceof BackupError) throw error;
+    if (error?.code === 'ENOENT') throw new BackupError('BACKUP_MANIFEST_MISSING', 'Backup manifest is missing; this may be an interrupted backup');
+    if (error?.code === 'ELOOP') throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest must not be a symbolic link');
+    throw new BackupError('BACKUP_INVALID_MANIFEST', 'Cannot read backup manifest: ' + String(error?.message ?? error).slice(0, 300));
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+export async function verifyBackup(backupDirectory) {
+  const root = path.resolve(backupDirectory);
+  const manifest = await readManifest(root);
+  const dataDirectory = path.join(root, 'data');
+  await assertRealDirectory(dataDirectory, 'BACKUP_DATA_MISSING');
+  const actual = await collectManifestFiles(dataDirectory);
+  const expected = [...manifest.files].sort((a, b) => a.path.localeCompare(b.path));
+  if (actual.length !== expected.length) {
+    throw new BackupError('BACKUP_FILE_SET_MISMATCH', 'Backup contains missing or unexpected data files');
+  }
+  for (let index = 0; index < expected.length; index++) {
+    const wanted = expected[index], found = actual[index];
+    if (wanted.path !== found.path || wanted.size !== found.size || wanted.sha256 !== found.sha256) {
+      throw new BackupError('BACKUP_INTEGRITY_ERROR', 'Backup file failed its size or SHA-256 integrity check: ' + wanted.path);
+    }
+  }
+  const sqliteDatabases = await checkSqliteIntegrity(dataDirectory, expected);
+  return {
+    ok: true, format: FORMAT, version: VERSION,
+    createdAt: manifest.createdAt, fileCount: expected.length,
+    bytes: expected.reduce((sum, file) => sum + file.size, 0),
+    sqliteDatabases
+  };
+}
+
+async function publishManifest(stagingDirectory, manifest) {
+  const target = path.join(stagingDirectory, MANIFEST);
+  const handle = await open(target, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+  try {
+    await handle.writeFile(JSON.stringify(manifest, null, 2), 'utf8');
+    await handle.sync();
+  } finally { await handle.close(); }
+}
+
+export async function backupDirectory(sourceDirectory, backupDirectory) {
+  const source = path.resolve(sourceDirectory);
+  const destination = path.resolve(backupDirectory);
+  await assertRealDirectory(source, 'BACKUP_SOURCE_UNSAFE');
+  if (inside(source, destination)) {
+    throw new BackupError('BACKUP_DESTINATION_INVALID', 'Backup destination must be outside the source data directory');
+  }
+  try {
+    await lstat(destination);
+    throw new BackupError('BACKUP_DESTINATION_EXISTS', 'Backup destination already exists');
+  } catch (error) {
+    if (error instanceof BackupError) throw error;
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  const staging = destination + '.partial-' + randomUUID();
+  try {
+    await mkdir(staging, { mode: 0o700 });
+    const dataDirectory = path.join(staging, 'data');
+    await copyTree(source, dataDirectory);
+    const provisionalFiles = await collectManifestFiles(dataDirectory);
+    const sqliteDatabases = await checkSqliteIntegrity(dataDirectory, provisionalFiles);
+    const files = await collectManifestFiles(dataDirectory);
+    const manifest = {
+      format: FORMAT, version: VERSION,
+      createdAt: new Date().toISOString(),
+      sourceLabel: path.basename(source),
+      sqliteDatabases,
+      files
+    };
+    await publishManifest(staging, manifest);
+    await verifyBackup(staging);
+    await rename(staging, destination);
+    return {
+      ok: true, backupDirectory: destination, fileCount: files.length,
+      bytes: files.reduce((sum, file) => sum + file.size, 0), sqliteDatabases
+    };
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+export async function recoverIncompleteBackups(parentDirectory) {
+  const parent = path.resolve(parentDirectory);
+  await assertRealDirectory(parent, 'BACKUP_PARENT_UNSAFE');
+  const recovered = [];
+  const incomplete = [];
+  for (const name of (await readdir(parent)).sort()) {
+    const match = name.match(/^(.*)\.partial-([0-9a-f-]{36})$/i);
+    if (!match) continue;
+    const partial = path.join(parent, name);
+    const destination = path.join(parent, match[1]);
+    try {
+      await verifyBackup(partial);
+      try {
+        await lstat(destination);
+        incomplete.push({ path: partial, status: 'complete-destination-exists' });
+        continue;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+      await rename(partial, destination);
+      recovered.push({ backupDirectory: destination, status: 'recovered' });
+    } catch (error) {
+      incomplete.push({
+        path: partial,
+        status: 'incomplete',
+        reason: error?.code ?? 'BACKUP_VERIFY_FAILED'
+      });
+    }
+  }
+  return { recovered, incomplete };
+}
+
+export async function restoreBackup(backupDirectory, targetDirectory) {
+  const backup = path.resolve(backupDirectory);
+  const target = path.resolve(targetDirectory);
+  const verified = await verifyBackup(backup);
+  try {
+    await lstat(target);
+    throw new BackupError('RESTORE_TARGET_EXISTS', 'Restore target must not exist; restore into a clean installation directory');
+  } catch (error) {
+    if (error instanceof BackupError) throw error;
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (inside(backup, target)) {
+    throw new BackupError('RESTORE_TARGET_INVALID', 'Restore target must be outside the backup directory');
+  }
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const staging = target + '.restore-' + randomUUID();
+  try {
+    await copyTree(path.join(backup, 'data'), staging);
+    const restoredFiles = await collectManifestFiles(staging);
+    const manifest = await readManifest(backup);
+    if (restoredFiles.length !== manifest.files.length) throw new BackupError('RESTORE_INTEGRITY_ERROR', 'Restored file count does not match backup manifest');
+    for (let index = 0; index < manifest.files.length; index++) {
+      if (restoredFiles[index].path !== manifest.files[index].path ||
+          restoredFiles[index].size !== manifest.files[index].size ||
+          restoredFiles[index].sha256 !== manifest.files[index].sha256) {
+        throw new BackupError('RESTORE_INTEGRITY_ERROR', 'Restored file failed integrity verification: ' + manifest.files[index].path);
+      }
+    }
+    const sqliteDatabases = await checkSqliteIntegrity(staging, manifest.files);
+    await rename(staging, target);
+    return { ok: true, targetDirectory: target, restoredFiles: verified.fileCount, sqliteDatabases };
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
