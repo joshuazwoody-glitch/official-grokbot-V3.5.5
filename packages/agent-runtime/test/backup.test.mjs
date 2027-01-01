@@ -181,3 +181,61 @@ test('backup rejects a missing SQLite-referenced task artifact before publishing
   await assert.rejects(() => backupDirectory(source, backup), { code: 'BACKUP_ARTIFACT_MISSING' });
   await assert.rejects(() => fs.lstat(backup), { code: 'ENOENT' });
 });
+
+
+test('backup, verification, and restore reject hard-linked files outside the selected data tree', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-backup-hardlink-'));
+  const source = path.join(parent, 'source');
+  const backup = path.join(parent, 'backup');
+  const restored = path.join(parent, 'restored');
+  const outside = path.join(parent, 'outside-secret.txt');
+  await fs.mkdir(source);
+  await fs.writeFile(outside, 'private external bytes');
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+
+  try {
+    await fs.link(outside, path.join(source, 'linked-secret.txt'));
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS', 'EMLINK'].includes(error?.code)) {
+      t.skip('hard-link creation is not available on this runner');
+      return;
+    }
+    throw error;
+  }
+  await assert.rejects(
+    () => backupDirectory(source, backup),
+    { code: 'BACKUP_SOURCE_UNSAFE' }
+  );
+  await assert.rejects(() => fs.lstat(backup), { code: 'ENOENT' });
+
+  await fs.rm(path.join(source, 'linked-secret.txt'));
+  await fs.writeFile(path.join(source, 'settings.json'), '{"safe":true}');
+  await backupDirectory(source, backup);
+
+  await fs.rm(path.join(backup, 'data', 'settings.json'));
+  await fs.link(outside, path.join(backup, 'data', 'settings.json'));
+  await assert.rejects(() => verifyBackup(backup), { code: 'BACKUP_SOURCE_UNSAFE' });
+  await assert.rejects(() => restoreBackup(backup, restored), { code: 'BACKUP_SOURCE_UNSAFE' });
+  await assert.rejects(() => fs.lstat(restored), { code: 'ENOENT' });
+});
+
+test('backup verification and restore detect permission-mode changes on POSIX', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('Windows ACL and POSIX mode bits have different semantics');
+    return;
+  }
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-backup-mode-'));
+  const source = path.join(parent, 'source');
+  const backup = path.join(parent, 'backup');
+  const restored = path.join(parent, 'restored');
+  await fs.mkdir(source, { mode: 0o700 });
+  await fs.writeFile(path.join(source, 'settings.json'), '{"mode":"private"}', { mode: 0o600 });
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+
+  await backupDirectory(source, backup);
+  const protectedFile = path.join(backup, 'data', 'settings.json');
+  await fs.chmod(protectedFile, 0o644);
+  await assert.rejects(() => verifyBackup(backup), { code: 'BACKUP_INTEGRITY_ERROR' });
+  await assert.rejects(() => restoreBackup(backup, restored), { code: 'BACKUP_INTEGRITY_ERROR' });
+  await assert.rejects(() => fs.lstat(restored), { code: 'ENOENT' });
+});

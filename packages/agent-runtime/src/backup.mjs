@@ -80,13 +80,15 @@ async function copyRegularFile(source, destination, expected, relativeName) {
   let complete = false;
   try {
     const before = await lstat(source);
-    if (!before.isFile() || before.isSymbolicLink() || !sameFileIdentity(before, expected)) {
-      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source file changed before secure open: ' + relativeName);
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink > 1 ||
+        expected.nlink > 1 || !sameFileIdentity(before, expected)) {
+      throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source file is unsafe, hard-linked, or changed before secure open: ' + relativeName);
     }
     input = await open(source, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     const opened = await input.stat();
     const afterOpen = await lstat(source);
-    if (!opened.isFile() || afterOpen.isSymbolicLink() || !afterOpen.isFile() ||
+    if (!opened.isFile() || opened.nlink > 1 || afterOpen.isSymbolicLink() ||
+        !afterOpen.isFile() || afterOpen.nlink > 1 ||
         !sameFileIdentity(before, opened) || !sameFileIdentity(opened, afterOpen)) {
       throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source file changed during secure open: ' + relativeName);
     }
@@ -108,7 +110,7 @@ async function copyRegularFile(source, destination, expected, relativeName) {
       copied += bytesRead;
     }
     const afterRead = await lstat(source);
-    if (afterRead.isSymbolicLink() || !afterRead.isFile() ||
+    if (afterRead.isSymbolicLink() || !afterRead.isFile() || afterRead.nlink > 1 ||
         !sameFileIdentity(opened, afterRead) || copied !== opened.size || afterRead.size !== opened.size) {
       throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup source file changed while being copied: ' + relativeName);
     }
@@ -155,15 +157,16 @@ async function copyTree(source, destination) {
 
 async function sha256File(filename) {
   const before = await lstat(filename);
-  if (!before.isFile() || before.isSymbolicLink()) {
-    throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup files must be regular files, not links');
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink > 1) {
+    throw new BackupError('BACKUP_SOURCE_UNSAFE', 'Backup files must be regular, single-link files');
   }
   let handle;
   try {
     handle = await open(filename, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     const opened = await handle.stat();
     const after = await lstat(filename);
-    if (!opened.isFile() || !after.isFile() || after.isSymbolicLink() ||
+    if (!opened.isFile() || opened.nlink > 1 || !after.isFile() ||
+        after.isSymbolicLink() || after.nlink > 1 ||
         opened.dev !== after.dev ||
         (opened.ino !== 0 && after.ino !== 0 && opened.ino !== after.ino) ||
         before.dev !== after.dev ||
@@ -286,8 +289,8 @@ async function readManifest(backupDirectory) {
   try {
     handle = await open(manifestPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     const entry = await handle.stat();
-    if (!entry.isFile() || entry.size > 16 * 1024 * 1024) {
-      throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest must be a regular file no larger than 16 MiB');
+    if (!entry.isFile() || entry.nlink > 1 || entry.size > 16 * 1024 * 1024) {
+      throw new BackupError('BACKUP_INVALID_MANIFEST', 'Backup manifest must be a single-link regular file no larger than 16 MiB');
     }
     const after = await lstat(manifestPath);
     if (after.isSymbolicLink() || !after.isFile() ||
@@ -332,7 +335,8 @@ export async function verifyBackup(backupDirectory) {
   }
   for (let index = 0; index < expected.length; index++) {
     const wanted = expected[index], found = actual[index];
-    if (wanted.path !== found.path || wanted.size !== found.size || wanted.sha256 !== found.sha256) {
+    if (wanted.path !== found.path || wanted.size !== found.size ||
+        wanted.mode !== found.mode || wanted.sha256 !== found.sha256) {
       throw new BackupError('BACKUP_INTEGRITY_ERROR', 'Backup file failed its size or SHA-256 integrity check: ' + wanted.path);
     }
   }
@@ -456,6 +460,7 @@ export async function restoreBackup(backupDirectory, targetDirectory) {
     for (let index = 0; index < manifest.files.length; index++) {
       if (restoredFiles[index].path !== manifest.files[index].path ||
           restoredFiles[index].size !== manifest.files[index].size ||
+          restoredFiles[index].mode !== manifest.files[index].mode ||
           restoredFiles[index].sha256 !== manifest.files[index].sha256) {
         throw new BackupError('RESTORE_INTEGRITY_ERROR', 'Restored file failed integrity verification: ' + manifest.files[index].path);
       }
