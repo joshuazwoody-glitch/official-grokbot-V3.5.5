@@ -295,3 +295,21 @@ test('restore target containment resolves symlinked parent directories', async (
   );
   await assert.rejects(() => fs.lstat(path.join(backup, 'data', 'nested-restore')), { code: 'ENOENT' });
 });
+
+
+test('backup and restore create missing nested parent directories safely', async (t) => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-backup-nested-parent-'));
+  const source = path.join(parent, 'source');
+  const backup = path.join(parent, 'new-backup-root', 'nested', 'snapshot');
+  const restored = path.join(parent, 'new-restore-root', 'nested', 'data');
+  await fs.mkdir(source);
+  await fs.writeFile(path.join(source, 'settings.json'), '{"nested":true}');
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+
+  const created = await backupDirectory(source, backup);
+  assert.equal(created.ok, true);
+  assert.equal((await verifyBackup(backup)).ok, true);
+  const result = await restoreBackup(backup, restored);
+  assert.equal(result.ok, true);
+  assert.equal(await fs.readFile(path.join(restored, 'settings.json'), 'utf8'), '{"nested":true}');
+});
