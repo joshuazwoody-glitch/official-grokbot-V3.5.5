@@ -210,7 +210,8 @@ try {
       'http://127.0.0.1:8890/health']) {
       const denied = await dockerJson([
         'container', 'exec', desktop.container, '/usr/bin/curl',
-        '--proxy', 'http://grokbot-egress-proxy:3128', '--connect-timeout', '3', '--max-time', '5',
+        '--proxy', 'http://grokbot-egress-proxy:3128', '--noproxy', '',
+        '--connect-timeout', '3', '--max-time', '5',
         '-sS', '-o', '/dev/null', '-w', '%{http_code}', destination
       ]);
       assert.equal(denied.trim(), '403', 'default-deny proxy must return 403 for unlisted, metadata and loopback destinations');
