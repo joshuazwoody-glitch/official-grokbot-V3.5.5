@@ -297,12 +297,26 @@ export async function createDesktopManager(options = {}) {
   try {
     const saved = JSON.parse(await fs.readFile(storePath, 'utf8'));
     if (saved?.version === 1 && Array.isArray(saved.desktops)) {
-      records = saved.desktops.filter((r) =>
-        r && DESKTOP_ID.test(r.id) && AGENT_ID.test(r.agentId) &&
-        typeof r.container === 'string' && typeof r.network === 'string' &&
-        typeof r.volume === 'string' && Number.isInteger(r.viewerPort) &&
-        typeof r.image === 'string' && typeof r.createdAt === 'string'
-      ).map((r) => ({ ...r, status: 'unknown' }));
+      const seenIds = new Set();
+      const seenAgents = new Set();
+      const seenPorts = new Set();
+      records = saved.desktops.filter((r) => {
+        if (!r || !DESKTOP_ID.test(r.id) || !AGENT_ID.test(r.agentId) ||
+            r.container !== dockerName(r.id, 'desktop') ||
+            r.network !== dockerName(r.id, 'net') ||
+            r.volume !== dockerName(r.id, 'home') ||
+            !Number.isInteger(r.viewerPort) || r.viewerPort < portStart || r.viewerPort > portEnd ||
+            r.browserPort !== r.viewerPort + 10_000 || r.browserPort > 65535 ||
+            r.image !== image || typeof r.createdAt !== 'string' ||
+            !Number.isFinite(Date.parse(r.createdAt)) ||
+            seenIds.has(r.id) || seenAgents.has(r.agentId) || seenPorts.has(r.viewerPort)) {
+          return false;
+        }
+        seenIds.add(r.id);
+        seenAgents.add(r.agentId);
+        seenPorts.add(r.viewerPort);
+        return true;
+      }).map((r) => ({ ...r, status: 'unknown' }));
     }
   } catch (error) {
     if (error?.code !== 'ENOENT') throw new Error(`Cannot read desktop state file: ${error.message}`);

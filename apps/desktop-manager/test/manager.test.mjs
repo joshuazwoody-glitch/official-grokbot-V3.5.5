@@ -558,3 +558,43 @@ test('terminal API rejects oversized commands and invalid command IDs before inv
   assert.equal(large.status, 400);
   assert.equal(terminalCalls.length, 0);
 });
+
+
+test('ignores tampered persisted Docker resource names before lifecycle operations', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-tampered-desktop-state-'));
+  const id = '11111111-1111-4111-8111-111111111111';
+  await fs.writeFile(path.join(dataDir, 'desktops.json'), JSON.stringify({
+    version: 1,
+    desktops: [{
+      id,
+      agentId: 'agent-victim',
+      container: 'unrelated-container',
+      network: 'unrelated-network',
+      volume: 'unrelated-volume',
+      viewerPort: 17001,
+      browserPort: 27001,
+      image: 'grokbot-desktop:dev',
+      status: 'running',
+      createdAt: new Date().toISOString()
+    }]
+  }), { mode: 0o600 });
+  const dockerCalls = [];
+  const manager = await createDesktopManager({
+    dataDir, token: TOKEN, viewerPortStart: 17000, viewerPortEnd: 17020,
+    dockerRunner: async (args) => { dockerCalls.push(args); return { stdout: 'ok', stderr: '' }; }
+  });
+  const server = http.createServer((req, res) => { void manager.handle(req, res); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const response = await fetch(base + '/desktops/' + id, {
+    method: 'DELETE',
+    headers: { authorization: 'Bearer ' + TOKEN }
+  });
+  assert.equal(response.status, 404);
+  assert.deepEqual(dockerCalls, []);
+  assert.deepEqual(manager.getDesktops(), []);
+});
