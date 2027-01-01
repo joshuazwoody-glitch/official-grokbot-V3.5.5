@@ -147,3 +147,47 @@ Historical pending entries from earlier checkpoints are superseded by the latest
 - Fix commit: `27bfaabc92380945678fdf1a328ffabde8ca4aa7` adds Windows-compatible pre/post directory identity checks.
 - Follow-up commit: `2f483de7786cc26c84fc32c91ce902ce2964464c` removes a second pathname race by eliminating the unnecessary post-close artifact chmod; the blob is already created with mode 0600.
 - Workflow `53140495891` was queued for the Windows-compatible commit and was superseded by the follow-up. A CI run for `2f483de7786cc26c84fc32c91ce902ce2964464c` is pending. No passing result is claimed for these latest changes yet.
+
+
+## Security, backup and live-container acceptance — 2027-01-01
+
+Current verified commit: `ad70322720911326795b9c474e0d3939c025aac2`.
+
+[GitHub Actions run 53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722) — SUCCESS.
+
+- Linux software suites: PASS.
+- Windows software suites and PowerShell launcher validation: PASS.
+- Exact Node.js 22.22.3 agent-runtime unit and system suites on Ubuntu: PASS.
+- Exact Node.js 22.22.3 agent-runtime unit and system suites on Windows: PASS.
+- Docker desktop image build: PASS.
+- Live X11/noVNC smoke: PASS.
+- Playwright connected to real desktop Chromium over the host-loopback CDP relay; form fill, click, DOM verification, scroll and screenshot: PASS.
+- Real two-container acceptance created two desktops through the manager API and verified separate containers/networks/home volumes, non-root UID, read-only root filesystem, no privileged mode, dropped capabilities, no-new-privileges, resource ceilings, no host bind mounts, cross-agent filesystem access denial, and persistent workspace recovery after docker kill and manager restart: PASS.
+- Dependency audit: `npm audit --audit-level=moderate` returned `found 0 vulnerabilities`.
+
+### Backup and restore
+
+- Offline backup and clean-target restore are included in the regular agent-runtime unit suite on Linux and Windows.
+- Roundtrip verifies agent configs, tasks, conversation histories, durable agent messages, DAG run state, shared task artifacts, tool audit/result records and large tool-result artifacts.
+- Manifest SHA-256 checks, SQLite integrity/foreign-key checks, referenced artifact-blob integrity, modified-file rejection, incomplete-backup rejection, and recovery of a complete interrupted staging directory are covered.
+- Backup refuses symlinked source entries and SQLite databases with WAL/SHM/journal sidecars. Stop GrokBot and close database connections before using it.
+- Docker named home volumes and environment/external secrets are NOT included; this exclusion is documented in `docs/BACKUP_RESTORE.md`.
+
+### Security regressions
+
+- Artifact and tool-result storage: symlink/hardlink boundaries and external target preservation.
+- MCP stdio: canonical working-directory allowlist blocks symlink escape.
+- Desktop restore: tampered container/network/volume names cannot trigger Docker lifecycle operations.
+- Durable messages: sender/recipient must be registered; task references must be sender-owned; secret-like payload fields are redacted.
+- Two-container live acceptance proves per-agent workspace separation and recovery of one real desktop container without affecting the other.
+
+### Not demonstrated by CI
+
+| Acceptance item | Status | Boundary |
+|---|---|---|
+| Actual Windows 11/Docker Desktop install, start/stop, viewer/takeover and update rollback on the user's PC | NOT RUN | Requires the physical host; GitHub-hosted Windows runners do not prove it |
+| Docker named home-volume backup/restore | NOT IMPLEMENTED | Offline filesystem backup covers configured data directories, not Docker-managed named volumes |
+| Full model-driven coordinator/specialist run across independent agent processes and containers, with crash/reconciliation and final assembly | NOT RUN | The two-container test proves desktop/filesystem isolation and container recovery, not a complete model-led multi-agent workflow |
+| Full dashboard user-flow browser E2E | NOT RUN | Current Playwright smoke tests the real browser/CDP connection and basic browser interactions |
+| Live cloud-provider credential/model availability | NOT RUN | Provider protocol tests use controlled responses |
+| Power-loss fault injection and external side-effect exactly-once reconciliation | NOT RUN | Filesystem/SQLite recovery tests do not establish arbitrary external transaction guarantees |

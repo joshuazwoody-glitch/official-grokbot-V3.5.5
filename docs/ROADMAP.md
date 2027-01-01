@@ -3,26 +3,26 @@
 | Phase | Scope | Current state | Remaining acceptance |
 |---|---|---|---|
 | 0 — Audit and architecture | Target/donor audit, licensing, stack, architecture, threat model and decisions | Documented; no donor source copied | Keep records synchronized with implementation |
-| 1 — Desktop POC | Docker GUI image, per-agent volume/network, loopback noVNC and lifecycle manager | Image build and single-container noVNC smoke pass in Linux CI | Prove two-desktop isolation, persistence/recovery and interactive viewing on the target Windows 11/Docker host |
+| 1 — Desktop POC | Docker GUI image, per-agent volume/network, loopback noVNC and lifecycle manager | Image build, X11/noVNC/Playwright browser smoke, and live two-container manager isolation/recovery pass in Linux CI | Validate interactive viewing/takeover and lifecycle on the target Windows 11/Docker Desktop host |
 | 2 — Tool registry | Descriptor schema, discovery, assignments, validation, executor, audit and artifacts | Implemented foundation; automated tests pass | Durable database-backed catalog and multi-process coordination |
 | 3 — MCP/connectors | SDK, stdio and Streamable HTTP, discovery, credentials and health | Supervisor and registry bridge implemented; automated supervisor tests pass | Verify live transport lifecycle and add secure credential/OAuth storage and connector adapters |
 | 4 — Desktop tools | Screenshot, click, type, key, Playwright, per-agent filesystem and isolated terminal | Implemented; covered by Linux CI container smoke and software suites | Expand filesystem adversarial tests, disk quotas and network egress enforcement |
-| 5 — Agent runtime | Role profiles, delegated workers, durable task lifecycle, cancellation, messages and DAG execution | SQLite coordination is integrated into runtime; leased messaging and dependency-aware DAG scheduler are implemented and CI-tested | Automated restart retry policy, full process-crash integration coverage, shared artifact/context policy and more complete scheduler recovery |
+| 5 — Agent runtime | Role profiles, delegated workers, durable task lifecycle, cancellation, messages, retries, shared context and DAG execution | SQLite leases/fencing, safe retry classification, restart-safe DAGs, durable messaging and owner-authorized versioned artifacts are integrated and CI-tested | Full model-driven coordinator/specialist acceptance across independent agent processes and Docker containers; external side-effect reconciliation |
 | 6 — Provider routing | Ten provider IDs, OpenAI-compatible and Anthropic protocols, model metadata, selection, health, streaming, usage and fallback | Automated provider/router and host tests pass in the latest full CI | Validate real credentials/model availability separately; add further providers only with tested adapters |
-| 7 — Dashboard | Same-origin UI for agents, viewer, chat, workspaces, tasks, providers, tools, MCP, approvals and diagnostics | Connected UI and authenticated host routes are in the CI-tested branch | Browser end-to-end testing and live Windows viewer/takeover validation |
+| 7 — Dashboard | Same-origin UI for agents, viewer, chat, workspaces, tasks, providers, tools, MCP, approvals and diagnostics | Authenticated host routes and live Chromium Playwright CDP smoke are CI-tested | Full dashboard user-flow browser E2E and live Windows viewer/takeover validation |
 | 8 — Memory and marketplace | Provenance-aware memory, artifacts, skills and extension review | Not implemented as a complete subsystem | Build after durable persistence and authorization foundations |
-| 9 — Security/reliability | Threat review, input tests, dependency checks, rate limits, backups and operational recovery | Baseline controls plus artifact-directory symlink and pathname-chmod hardening committed; latest CI pending | Complete repository-wide audit, egress controls, quotas, stronger isolation, retention, backup/restore and broader adversarial tests |
+| 9 — Security/reliability | Threat review, input tests, dependency checks, backups and operational recovery | Symlink/hard-link, MCP cwd, persisted Docker identity and message authorization fixes; offline verified backup/restore; npm audit and two-container isolation CI pass | Egress controls, disk quotas, retention, Docker home-volume backup, stronger isolation and Windows-host acceptance |
 | 10 — Windows packaging | One-click install/start/stop, status, update and diagnostics | Launchers and PowerShell checks pass Windows CI | Run clean install, live Docker, desktop viewer, recovery and update tests on the target Windows 11 host |
 
 ## Verified checkpoint — 2027-01-01
 
 Branch: `phase-0-docs-desktop-poc`
 
-Current implementation HEAD at documentation update: `2f483de7786cc26c84fc32c91ce902ce2964464c`.
+Current implementation HEAD at documentation update: `ad70322720911326795b9c474e0d3939c025aac2`.
 
-Latest completed full CI: [53079167073](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079167073) — **SUCCESS** on Linux and Windows, exact Node.js 22.22.3 jobs on both platforms, Docker image build and live X11/noVNC smoke. That run covered runtime lease integration and the DAG scheduler at commit `4823eb9`. Current-head workflow [53079866761](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079866761) passed its Linux/Windows software suites and exact-minimum Node.js jobs; its Docker/noVNC portion was still running at this documentation checkpoint.
+Latest completed full CI: [53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722) — **SUCCESS**. Linux software suites, Docker image build, live X11/noVNC and Playwright CDP browser smoke, and a real two-container isolation/recovery test passed. Windows full software suites and PowerShell checks passed. Exact Node.js 22.22.3 unit/system tests passed on Ubuntu and Windows. A separate dependency-audit job ran npm audit at moderate severity and reported zero vulnerabilities.
 
-This CI does not prove interactive operation on the user's Windows 11 computer, live cloud-provider credentials, two-desktop isolation on that host, or browser E2E.
+This is GitHub-hosted CI evidence. It does not prove operation on the user's physical Windows 11/Docker Desktop host, real cloud-provider credentials, Docker named-volume backup/restore, or a complete coordinator-led task executed by independent model-driven agents inside containers.
 
 ## Stage 3 — durable orchestration integration
 
@@ -35,13 +35,13 @@ The SQLite coordination foundation is now connected to runtime execution:
 - Agent messages have persistent enqueue, exclusive expiring delivery claims, renewal, release, acknowledgements and a system delivery handler. Delivery is at-least-once; handlers receive the message ID as an idempotency key. External side effects still require handler-level idempotency.
 - The DAG scheduler validates dependency graphs and cycles before persistence, executes ready tasks with bounded parallelism, and propagates failed prerequisites to descendants.
 
-Automatic retry after a process crash is not yet a general autonomous policy: expired tasks are recovered as interrupted and may be explicitly reclaimed; coordinator fallback retries remain conservative and only retry before a tool-execution boundary. Shared artifact/context permissions and full process-crash/restart integration coverage remain outstanding.
+Expired worker leases are reconciled automatically. Tasks with no recorded tool-execution boundary can enter bounded exponential backoff under atomic recovery claims; tasks with uncertain external side effects enter manual review. Delegated and DAG-owned tasks remain under their owning scheduler. DAG definitions, progress and fenced scheduler leases persist across restarts. Shared artifacts are content-addressed, versioned and owner-authorized. A full model-driven coordinator-to-specialist workflow across independent processes and containers remains unaccepted.
 
 ## Provider and dashboard boundary
 
 Provider routing covers OpenAI, Anthropic, Google/Gemini, xAI, OpenRouter, Groq, Cerebras, NVIDIA NIM, Mistral and Ollama with explicit per-model capability metadata. Protocol tests use stub HTTP responses: they verify mapping and policy, not vendor credentials, billing or live model availability.
 
-The dashboard is served by the same-origin runtime host and calls authenticated APIs. Its static/CSP, host and system integration paths are covered by CI, but a full browser E2E workflow and target-host live viewer validation remain outstanding.
+The dashboard is served by the same-origin runtime host and calls authenticated APIs. Live Chromium Playwright CDP smoke is covered by CI, but it does not exercise every dashboard user flow. Target Windows-host viewer/takeover validation remains outstanding.
 
 ## Stage 1 — SQLite database infrastructure
 
@@ -73,5 +73,13 @@ Stage 2 is accepted for the current local single-machine SQLite deployment. Back
 - `a3394b0`, `4823eb9`: keep active heartbeats alive and retry transient SQLite WAL startup locks.
 - `1d6bcaa`, `86eac34`: durable pre-tool side-effect boundary and expired-lease startup recovery.
 - `2b2458b`, `8373866`, `d919706`, `9c1de48`, `7d49e1c`, `bb82bf6`: leased message delivery, system delivery API, deterministic lease/claim tests and regression fixes.
+
+PR #1 remains open, draft and unmerged.
+
+## Security and operations checkpoint — 2027-01-01
+
+Security fixes verified in the current branch include canonical realpath enforcement for MCP stdio working directories; symlink and hard-link rejection in tool audit/result storage; artifact-directory link hardening; validation of restored desktop resource identities; registered sender/recipient and sender-owned task authorization for durable messages; and offline backup integrity checks. The backup utility validates SQLite integrity/foreign keys and referenced artifact blobs, and refuses SQLite databases with live WAL/SHM/journal sidecars.
+
+The Linux integration test creates two manager-owned Docker desktops and confirms per-agent network/volume separation, no host bind mounts, restricted privileges/resources, cross-agent filesystem denial, container kill/restart and persistent home data. A Playwright smoke drives real Chromium through the loopback CDP relay. These results do not make Docker a hostile-code boundary: containers share the host kernel, Chromium uses no-sandbox, CDP/noVNC have no per-viewer authentication proxy, and terminal/browser egress still needs a destination-pinning proxy. Filesystem backup does not include Docker named home volumes or externally managed secrets.
 
 PR #1 remains open, draft and unmerged.

@@ -6,8 +6,8 @@ Last updated: 2027-01-01.
 
 - Repository: `joshuazwoody-glitch/official-grokbot-V3.5.5`
 - Branch: `phase-0-docs-desktop-poc`
-- Current branch HEAD at documentation update: `2f483de7786cc26c84fc32c91ce902ce2964464c`
-- Latest completed full CI: [53079167073](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079167073) — success on Linux and Windows, exact Node.js 22.22.3 on both, Docker build and live noVNC smoke. Current-head run [53079866761](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53079866761) passed the software suites and exact-minimum Node jobs; Docker/noVNC was still in progress at this update.
+- Current branch HEAD at documentation update: `ad70322720911326795b9c474e0d3939c025aac2`
+- Latest completed full CI: [53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722) — SUCCESS on Linux and Windows, exact Node.js 22.22.3 on both, Docker image build, live noVNC/Playwright CDP smoke, real two-container isolation/recovery and dependency audit (zero vulnerabilities at moderate threshold).
 - PR #1: open, draft, unmerged. Keep it that way absent explicit owner authorization.
 
 ## Implemented foundations
@@ -27,18 +27,23 @@ Last updated: 2027-01-01.
 
 Run [53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990) completed successfully on implementation commit `3a12e70957ca9ef23afc10441a983f32785d0b05`.
 
-- Linux: all six software test groups passed, including SQLite migration, legacy import, recovery, parity, and cross-process concurrency tests; Docker desktop image built; live X11/noVNC smoke passed.
-- Windows: PowerShell/launcher checks, dependency installation and all six software test groups passed, including SQLite agent-store tests and cross-process concurrency.
+- Linux: all software test groups passed; Docker image built; X11/noVNC and real Chromium Playwright smoke passed; real two-container isolation/recovery passed.
+- Windows: PowerShell/launcher checks, dependency installation and complete software suites passed.
 - Node.js 22.22.3: exact-minimum agent-runtime unit and system tests passed on Ubuntu and Windows.
+- Dependency audit: npm audit --audit-level=moderate passed with zero reported vulnerabilities.
 
-This is automated GitHub-hosted CI evidence. It is not proof of interactive operation on the user's Windows 11 computer.
+This is automated GitHub-hosted CI evidence. It is not proof of operation on the user's Windows 11/Docker Desktop host.
 
 ## Security work added 2027-01-01
 
-- Fixed artifact-directory permission changes through pre-existing symlinks; POSIX uses a verified no-follow directory handle, while Windows uses pre/post identity checks because Node.js does not support the same directory-handle open operation.
-- Removed post-close pathname-based artifact chmod, which could follow a path swapped to a symlink after the original file handle closed.
-- Added regression coverage for a symlinked artifact directory and preservation of its external target.
-- Initial CI exposed a Windows incompatibility in the POSIX directory-handle path (117/118 agent-runtime unit tests passed; the shared artifact test failed). The Windows-compatible correction and pathname-chmod removal are committed; latest-source CI remains pending.
+- Artifact storage rejects symlinked directories before permission changes. POSIX uses a verified no-follow directory handle; Windows uses pre/post path identity checks because Node.js does not expose the same directory-handle open path there.
+- Removed post-close pathname chmod of artifact blobs. Tool audit/result storage now rejects symlinked paths and hard-linked log/result files after no-follow open and file-identity checks.
+- MCP stdio working-directory authorization resolves candidate and allowlist roots to canonical real paths, rejecting symlink escape paths.
+- Persisted desktop records are accepted only when Docker resource names, image, ports, UUIDs and uniqueness match manager-generated values.
+- Durable messages require registered senders and recipients, sender ownership of referenced tasks, include task identity in duplicate checks and redact secret-like payload fields.
+- Offline backup/restore rejects symlinked source entries and live SQLite journal sidecars, hashes every file, checks SQLite integrity/foreign keys and verifies referenced shared-artifact blobs.
+- The live two-container CI acceptance verifies per-agent networks/volumes, no host bind mounts, privilege/resource settings, cross-agent workspace denial, and persistent home recovery after killing and restarting a real Docker container.
+- Full latest-source CI passed in [53143033722](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53143033722), including Linux/Windows suites, exact minimum Node.js jobs, Docker/noVNC/Playwright, two-container acceptance, and npm audit.
 
 ## Remaining work
 
@@ -53,24 +58,24 @@ This is automated GitHub-hosted CI evidence. It is not proof of interactive oper
 - Recovery tests cover interrupted partial import, restart, duplicate import, source conflicts, repaired-source system initialization retry, and symlinked legacy directory rejection.
 - Concurrency tests cover independent SQLite connections and three separate processes writing 60 history records without loss.
 - Full Linux and Windows CI plus exact Node.js 22.22.3 unit/system jobs passed in [run 53056437990](https://github.com/joshuazwoody-glitch/official-grokbot-V3.5.5/actions/runs/53056437990). Linux Docker image and live noVNC smoke passed.
-- Operational backup/restore, power-loss fault injection, and actual Windows 11 host acceptance remain outstanding; do not claim those are tested.
+- Offline backup/restore is now implemented and CI-tested for agents, tasks, histories, durable messages, DAGs, shared artifacts and tool-result artifacts. Power-loss fault injection and actual Windows 11 host acceptance remain outstanding.
 
 ## Stage 3 — reliable multi-agent orchestration (in progress)
 - Implemented: SQLite worker leases, monotonic fencing tokens, automatic runtime claim/renew/release, fenced writes, persisted tool side-effect boundaries, durable cross-process cancellation, expired-lease recovery, leased message delivery/acknowledgement, and DAG scheduling with cycle detection and dependency failure propagation.
 - Implemented and CI-tested: two-process same-task claim exclusion, shared worker-capacity limits, runtime lease competition, cancellation via an independent SQLite connection, deterministic lease expiry/reassignment, stale-fence rejection, durable message deduplication/claim recovery, DAG order/cycle/failure handling.
-- Remaining: full child-process crash-and-restart integration test, automatic retry/resume policy after process death, richer shared context/artifact authorization, durable dependency graph recovery across scheduler restarts, and full end-to-end tests for every multi-process race.
+- Remaining: a complete model-driven coordinator-led scenario using independent agent processes and Docker containers during a worker crash; reconciliation for arbitrary external side effects; operational retention and quotas. The existing real two-container test proves desktop/file isolation and container recovery, not a full cognitive workflow.
 
 ### Agent collaboration
-- General DAG scheduling and durable leases.
-- Structured worker-to-coordinator messaging.
-- Approved, integrity-checked artifact exchange.
-- Durable memory and restart-safe scheduler recovery.
+- Durable DAG scheduling, leases and safe bounded retries are implemented and CI-tested.
+- Structured at-least-once worker messaging carries stable message IDs for handler-level idempotency.
+- Shared artifacts are versioned, integrity-checked and owner-authorized.
+- A complete model-driven coordinator/specialist acceptance across independent containers remains outstanding.
 
 ### Security and host acceptance
-- Filesystem adversarial tests, disk quotas and terminal network egress enforcement.
-- CDP authentication boundary and stronger isolation before untrusted/shared-host browsing.
-- Browser E2E and two-desktop isolation/recovery.
-- Live clean install and interactive desktop/agent validation on Windows 11 with Docker Desktop.
+- Remaining: disk quotas, egress proxy/destination pinning, CDP/noVNC viewer authentication, retention controls and stronger isolation before hostile/shared-host use.
+- Two-container isolation/recovery and browser automation smoke pass Linux CI; full dashboard user-flow browser E2E remains outstanding.
+- Actual Windows 11/Docker Desktop clean install/start/stop/update, interactive viewer/takeover, port-conflict handling and recovery have NOT been run on the user's host. GitHub Windows CI is not host acceptance.
+- Docker named home volumes and environment/external secrets are not covered by the filesystem backup module and need separately verified backup procedures.
 
 ## Verification discipline
 
@@ -80,6 +85,6 @@ Do not describe a feature as complete solely because it is documented or mocked.
 
 Message delivery is at-least-once, not mathematically exactly-once across arbitrary external side effects. The delivery API passes a stable message ID as an idempotency key and acknowledges only while holding the current claim. Handlers must use that key when their work can cause an external side effect.
 
-Expired running tasks are recovered as interrupted and receive a higher fencing token when reclaimed. The system does not yet autonomously restart every interrupted task or guarantee exactly-once replay of external tool effects. Tool execution boundaries are persisted before executor entry to prevent unsafe automatic replay after an uncertain crash.
+Expired worker leases are reconciled automatically. Tasks with no recorded tool-execution boundary may enter bounded exponential backoff under atomic retry claims; tasks with uncertain external side effects enter manual review. Arbitrary third-party side effects cannot be made exactly-once by the task database alone.
 
-DAG scheduling is implemented through `scheduleDag`; it validates cycles before creating tasks, runs dependency-ready nodes with bounded concurrency, and fails descendants whose prerequisites fail. A fully running, restartable background DAG controller and persisted scheduler cursor remain future work.
+DAG definitions, options, progress and scheduler leases persist in SQLite. Startup and periodic recovery sweeps resume unfinished runs, and fencing prevents stale schedulers from committing newer progress.

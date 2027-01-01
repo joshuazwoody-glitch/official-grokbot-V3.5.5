@@ -100,3 +100,23 @@ Disable compromised tool/server, revoke credentials, stop affected desktops, pre
 - Regression coverage verifies that a pre-existing symlink is rejected and its external target's permissions and contents remain unchanged.
 
 The Windows directory-handle approach initially failed on a normal directory in CI. It was replaced with the Windows-compatible validation path. The latest source change also removed the post-close pathname chmod race. Full CI for the latest source is pending; this section records implementation, not an accepted end-to-end security audit.
+
+
+## Security fixes and acceptance evidence — 2027-01-01
+
+- Artifact storage: reject existing symlinked directories before permission changes. POSIX uses verified no-follow directory handles; Windows uses pre/post identity checks because Node.js lacks an equivalent directory-handle open path. This Windows path narrows, but does not entirely eliminate, kernel-level path-swap races.
+- Tool audit/result storage: reject symlinked directory/log paths, validate no-follow opened-file identity and reject hard-linked files to avoid writes through external aliases.
+- MCP stdio: canonical realpath checks prevent a working-directory symlink from resolving outside approved roots.
+- Desktop state: restored records must use manager-derived container/network/volume names and match configured image, valid ports and uniqueness constraints.
+- Messaging: registered sender and recipient checks, sender-owned task references, task-aware duplicate checks and secret-like payload redaction.
+- Backup: offline-only, rejects symlinked source entries and live SQLite WAL/SHM/journal sidecars, hashes all files, validates SQLite integrity/foreign keys and verifies referenced shared-artifact blobs. Restore uses a new target and fails closed on modified or incomplete backups.
+- GitHub CI run 53143033722 passed Linux/Windows software suites, exact minimum Node.js jobs, Docker image build, live noVNC/Playwright, two-container isolation/recovery and npm audit (zero moderate-or-higher vulnerabilities).
+
+## Remaining security boundaries
+
+- Docker containers share the host kernel. The POC is trusted-local, not a microVM or hardened hostile-code/public multi-tenant boundary.
+- Chromium currently uses `--no-sandbox`. CDP and noVNC are host-loopback published but have no separate per-viewer authentication proxy.
+- Browser and terminal egress is not enforced by a destination-pinning proxy/firewall. DNS validation does not eliminate rebinding or TOCTOU risks.
+- Filesystem backup does not include Docker named home volumes, environment-only provider keys or external secret stores.
+- The two-container smoke proves workspace isolation and container recovery; it is not a complete model-driven coordinator/specialist scenario.
+- Actual Windows 11/Docker Desktop host acceptance, full dashboard browser E2E, live provider credentials and external-side-effect exactly-once recovery remain untested.
