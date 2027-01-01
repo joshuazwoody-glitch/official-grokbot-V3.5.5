@@ -521,7 +521,7 @@ test('worker process exit leaves a recoverable lease that a restarted process ca
   });
   assert.equal(restartedLease.acquired, true);
   assert.equal(restartedLease.fencingToken, crashedLease.fencingToken + 1);
-  assert.equal((await store.getTask('crash-worker', 'crash-task')).status, 'interrupted');
+  assert.equal((await store.getTask('crash-worker', 'crash-task')).status, 'retry_claimed');
 });
 
 test('unacknowledged message claims survive store restart and are reassigned after expiry', async (t) => {

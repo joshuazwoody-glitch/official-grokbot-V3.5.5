@@ -540,7 +540,7 @@ export function createSqliteAgentStore(options = {}) {
       const task = tx.prepare('SELECT status, record_json FROM tasks WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
       if (task) {
         if (!['running', 'queued', 'retry_claimed'].includes(task.status)) {
-          const code = ['interrupted', 'stalled'].includes(task.status) ? 'TASK_RECOVERY_REQUIRED' : 'TASK_NOT_CLAIMABLE';
+          const code = ['interrupted', 'stalled', 'retry_wait', 'manual_review'].includes(task.status) ? 'TASK_RECOVERY_REQUIRED' : 'TASK_NOT_CLAIMABLE';
           throw new AgentStoreError(code, 'Task status does not permit direct execution; use the recovery scheduler');
         }
         if (task.status === 'retry_claimed') {
