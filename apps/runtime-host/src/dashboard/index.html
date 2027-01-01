@@ -27,7 +27,7 @@
       <div class="sidebar-label">WORKSPACE</div>
       <nav id="main-nav" aria-label="Main navigation">
         <button class="nav-item active" data-view="workspace"><span>◫</span> Chat</button>
-        <button class="nav-item" data-view="tasks"><span>◷</span> Chat history</button>
+        <button class="nav-item" data-view="tasks"><span>◷</span> Task history</button>
         <button class="nav-item" data-view="agents"><span>◇</span> Agents</button>
         <button class="nav-item" data-view="providers"><span>✳</span> Models</button>
         <button class="nav-item" data-view="tools"><span>⌘</span> Tools</button>
@@ -112,7 +112,7 @@
               <form id="chat-form" class="chat-form">
                 <label class="sr-only" for="chat-input">Message to agent</label>
                 <textarea id="chat-input" rows="3" maxlength="12000" placeholder="Message your agent…" aria-label="Message your agent" required></textarea>
-                <div class="composer-footer"><span class="muted tiny">Uses this agent’s configured model and assigned tools · task responses are not streamed</span><button type="submit" class="button button-primary">Send <span aria-hidden="true">↑</span></button></div>
+                <div class="composer-footer"><span class="muted tiny">Each send starts a separate task · multi-turn context and streaming are not implemented yet</span><button type="submit" class="button button-primary">Send <span aria-hidden="true">↑</span></button></div>
               </form>
             </article>
             <article class="panel">
