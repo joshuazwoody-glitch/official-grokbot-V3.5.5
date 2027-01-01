@@ -90,6 +90,26 @@ try {
     { code: 'VOLUME_BACKUP_EXPORT_FAILED' }
   );
 
+  const chromiumVolume = volumeName();
+  await createVolume(chromiumVolume);
+  await seedVolume(chromiumVolume,
+    'mkdir -p /target/.config/chromium && printf profile-data > /target/.config/chromium/Preferences && ' +
+    'ln -s /tmp/chromium-cookie /target/.config/chromium/SingletonCookie && ' +
+    'ln -s /tmp/chromium-lock /target/.config/chromium/SingletonLock && ' +
+    'ln -s /tmp/chromium-socket /target/.config/chromium/SingletonSocket');
+  const chromiumArchive = path.join(parent, 'chromium-profile.tar.gz');
+  const chromiumExport = await exportDockerVolume({
+    image, volume: chromiumVolume, destination: chromiumArchive
+  });
+  assert.ok(chromiumExport.bytes > 0);
+  await execFile('python3', ['-c', String.raw`
+import sys, tarfile
+with tarfile.open(sys.argv[1], 'r:gz') as archive:
+    names = set(archive.getnames())
+    assert '.config/chromium/Preferences' in names
+    assert not any(name.startswith('.config/chromium/Singleton') for name in names)
+`, chromiumArchive], { encoding: 'utf8', windowsHide: true, shell: false, timeout: 15_000 });
+
   const hardlinkVolume = volumeName();
   await createVolume(hardlinkVolume);
   await seedVolume(hardlinkVolume, 'mkdir -p /target && printf sample > /target/file && ln /target/file /target/alias');
@@ -113,7 +133,7 @@ try {
     await assertEmpty(targetVolume);
   }
 
-  console.log('Docker named-volume archive security passed: symlink/hard-link source rejection, traversal/symlink/hard-link archive rejection, and clean-target preservation.');
+  console.log('Docker named-volume archive security passed: arbitrary source-symlink/hard-link rejection, known transient Chromium-lock omission, traversal/symlink/hard-link archive rejection, and clean-target preservation.');
 } finally {
   for (const volume of volumes.reverse()) {
     await docker(['volume', 'rm', '--force', volume]).catch(() => {});

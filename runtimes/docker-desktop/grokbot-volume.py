@@ -10,6 +10,11 @@ import tarfile
 MAX_ENTRIES = 250000
 MAX_UNPACKED_BYTES = 32 * 1024 * 1024 * 1024
 CHUNK = 1024 * 1024
+TRANSIENT_CHROMIUM_LINKS = {
+    '.config/chromium/SingletonCookie',
+    '.config/chromium/SingletonLock',
+    '.config/chromium/SingletonSocket',
+}
 
 
 def fail(message):
@@ -42,6 +47,7 @@ def export_volume():
     }, separators=(",", ":")).encode("utf-8")
     entries = 0
     total = 0
+    skipped_browser_locks = 0
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz", format=tarfile.PAX_FORMAT) as archive:
         metadata = tarfile.TarInfo(root_metadata_name)
         metadata.mode = 0o600
@@ -51,7 +57,7 @@ def export_volume():
         archive.addfile(metadata, io.BytesIO(root_metadata))
         entries += 1
         def visit(directory, prefix):
-            nonlocal entries, total
+            nonlocal entries, total, skipped_browser_locks
             before = os.lstat(directory)
             if not stat.S_ISDIR(before.st_mode) or stat.S_ISLNK(before.st_mode):
                 fail("volume directory changed or contains a link")
@@ -68,6 +74,12 @@ def export_volume():
                 if entries > MAX_ENTRIES:
                     fail("volume contains too many entries")
                 if stat.S_ISLNK(st.st_mode):
+                    # Chromium creates these three symlink lock records in its user-data
+                    # root while running. They are process/socket coordination markers,
+                    # not browser profile state. Never follow or restore them.
+                    if relative in TRANSIENT_CHROMIUM_LINKS:
+                        skipped_browser_locks += 1
+                        continue
                     fail("volume contains a symbolic link: " + relative)
                 if stat.S_ISDIR(st.st_mode):
                     archive.addfile(tar_info(relative, st, True))
@@ -104,7 +116,8 @@ def export_volume():
             if (after_dir.st_dev, after_dir.st_ino) != (before.st_dev, before.st_ino):
                 fail("directory changed during backup")
         visit(root, "")
-    print(json.dumps({"ok": True, "entries": entries, "unpackedBytes": total}), file=sys.stderr)
+    print(json.dumps({"ok": True, "entries": entries, "unpackedBytes": total,
+                      "skippedTransientChromiumLinks": skipped_browser_locks}), file=sys.stderr)
 
 
 def safe_parts(name):
