@@ -20,7 +20,13 @@ foreach ($launcher in @('install.bat','start.bat','stop.bat','update.bat','statu
 }
 $common = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'common.ps1') -Raw
 if ($common -notmatch 'RandomNumberGenerator') { throw 'Common helper does not create cryptographically random secrets.' }
+$preflight = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'preflight.ps1') -Raw
+foreach ($required in @('Win32_OperatingSystem','15GB','github.com','wsl.exe','--install --no-distribution','--version','VirtualizationFirmwareEnabled','8890','8891')) {
+  if ($preflight -notmatch [regex]::Escape($required)) { throw ('Prerequisite preflight is missing check: ' + $required) }
+}
+if ($preflight -notmatch 'Start-Process.*-Verb RunAs') { throw 'WSL setup must request administrator permission rather than bypassing UAC.' }
 $installer = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -Raw
+if ($installer -notmatch 'preflight.ps1' -or $installer -notmatch 'OSType' -or $installer -notmatch 'npm') { throw 'Installer must run host preflight and verify Linux Docker plus npm.' }
 if ($installer -notmatch 'GROKBOT_DESKTOP_TOKEN' -or $installer -notmatch 'GROKBOT_RUNTIME_TOKEN') {
   throw 'Installer must initialize separate desktop and runtime bearer secrets.'
 }

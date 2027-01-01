@@ -3,6 +3,7 @@
 . (Join-Path $PSScriptRoot 'common.ps1')
 $root = Get-GrokBotRoot
 Set-Location $root
+. (Join-Path $PSScriptRoot 'preflight.ps1')
 
 Write-Host 'GrokBot Windows installer' -ForegroundColor Cyan
 if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
@@ -16,6 +17,9 @@ if (-not (Test-GrokBotNode)) {
 }
 if (-not (Test-GrokBotNode)) {
   throw 'Node.js >=22.22.3 is unavailable in this shell. Open a new terminal and rerun install.bat.'
+}
+if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and -not (Get-Command npm -ErrorAction SilentlyContinue)) {
+  throw 'npm was not found after Node.js installation. Repair the Node.js LTS installation, open a new PowerShell window, and rerun install.bat.'
 }
 
 $dockerCommand = Get-Command docker.exe -ErrorAction SilentlyContinue
@@ -61,8 +65,13 @@ if (-not (Test-GrokBotDocker)) {
   while ((Get-Date) -lt $deadline -and -not (Test-GrokBotDocker)) { Start-Sleep -Seconds 3 }
 }
 if (-not (Test-GrokBotDocker)) {
-  throw 'Docker Engine is not ready. Open Docker Desktop, select Linux containers, enable WSL 2 integration if prompted, then rerun install.bat.'
+  throw 'Docker Engine is not ready. Open Docker Desktop, select Linux containers, enable WSL 2 integration if prompted, wait for Engine startup, then rerun install.bat.'
 }
+$dockerOs = (& docker info --format '{{.OSType}}' 2>$null).Trim()
+if ($LASTEXITCODE -ne 0 -or $dockerOs -ne 'linux') {
+  throw ('Docker Engine is reachable but is not using Linux containers (reported OSType: ' + $dockerOs + '). In Docker Desktop, switch to Linux containers and rerun install.bat. GrokBot does not change your Docker context automatically.')
+}
+Write-Host 'Docker Engine: Linux containers verified.' -ForegroundColor Green
 
 Write-Host 'Installing GrokBot workspace dependencies...'
 & npm install --ignore-scripts --no-audit --no-fund
