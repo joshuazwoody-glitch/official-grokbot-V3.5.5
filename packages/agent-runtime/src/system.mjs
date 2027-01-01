@@ -159,6 +159,7 @@ export function createGrokBotSystem(options = {}) {
     maxToolCalls: options.maxToolCalls,
     taskLeaseMs: options.taskLeaseMs,
     taskHeartbeatIntervalMs: options.taskHeartbeatIntervalMs,
+    taskMaxAttempts: options.taskMaxAttempts,
     onEvent: options.onRuntimeEvent
   });
 

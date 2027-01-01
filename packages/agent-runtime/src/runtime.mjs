@@ -361,8 +361,8 @@ export function createAgentRuntime(options = {}) {
         finalText = 'I stopped because this turn reached its maximum number of reasoning steps. Review the task state before continuing.';
       }
       const finishedAt = new Date().toISOString();
-      if (lease && typeof store.updateTaskWithFence === 'function') await store.updateTaskWithFence(agentId, taskId, lease, { status, output: finalText, toolCalls, finishedAt });
-      else await store.updateTask(agentId, taskId, { status, output: finalText, toolCalls, finishedAt });
+      if (lease && typeof store.updateTaskWithFence === 'function') await store.updateTaskWithFence(agentId, taskId, lease, { status, output: finalText, toolCalls, finishedAt, recoveryState: status === 'completed' ? 'completed' : status, failureReason: null });
+      else await store.updateTask(agentId, taskId, { status, output: finalText, toolCalls, finishedAt, recoveryState: status === 'completed' ? 'completed' : status, failureReason: null });
       await emit({ type: 'turn.finished', agentId, taskId, status, toolCalls, at: finishedAt });
       return { ok: status === 'completed', agentId, taskId, status, output: finalText, toolCalls };
     } catch (error) {
@@ -372,6 +372,8 @@ export function createAgentRuntime(options = {}) {
         const patch = {
           status,
           error: String(error?.message ?? error).slice(0, 1000),
+          failureReason: String(error?.message ?? error).slice(0, 1000),
+          recoveryState: signal.aborted ? 'cancelled' : 'failed',
           toolCalls,
           finishedAt
         };
