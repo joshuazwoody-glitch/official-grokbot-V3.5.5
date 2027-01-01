@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>GrokBot Control Room</title>
+  <title>GrokBot · AI workspace</title>
   <link rel="stylesheet" href="/dashboard.css">
   <script src="/dashboard.js" defer></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/dashboard" aria-label="GrokBot Control Room">
+    <a class="brand" href="/dashboard" aria-label="GrokBot home">
       <span class="brand-mark">G</span>
-      <span><strong>GrokBot</strong><small>CONTROL ROOM</small></span>
+      <span><strong>GrokBot</strong><small>YOUR AI WORKSPACE</small></span>
     </a>
-    <div class="top-status">
+    <div class="top-status"><button id="theme-toggle" class="button button-quiet" type="button" aria-label="Toggle light theme">☼ Theme</button>
       <span id="connection-dot" class="status-dot"></span>
       <span id="connection-label">Disconnected</span>
       <button id="refresh-all" class="button button-quiet" disabled>Refresh</button>
@@ -23,19 +23,22 @@
 
   <div class="shell">
     <aside class="sidebar">
+      <button id="new-chat" class="new-chat-button" type="button"><span>＋</span> New chat</button>
       <div class="sidebar-label">WORKSPACE</div>
       <nav id="main-nav" aria-label="Main navigation">
-        <button class="nav-item active" data-view="overview"><span>⌂</span> Overview</button>
-        <button class="nav-item" data-view="agents"><span>◈</span> Agents</button>
-        <button class="nav-item" data-view="workspace"><span>▣</span> Agent workspace</button>
-        <button class="nav-item" data-view="tasks"><span>≋</span> Tasks & history</button>
-        <button class="nav-item" data-view="providers"><span>◎</span> Models & providers</button>
-        <button class="nav-item" data-view="tools"><span>⚙</span> Universal tools</button>
+        <button class="nav-item active" data-view="workspace"><span>◫</span> Chat</button>
+        <button class="nav-item" data-view="tasks"><span>◷</span> Chat history</button>
+        <button class="nav-item" data-view="agents"><span>◇</span> Agents</button>
+        <button class="nav-item" data-view="providers"><span>✳</span> Models</button>
+        <button class="nav-item" data-view="tools"><span>⌘</span> Tools</button>
+        <div class="sidebar-label sidebar-label-spaced">ADMINISTRATION</div>
+        <button class="nav-item" data-view="approvals"><span>◈</span> Approvals</button>
         <button class="nav-item" data-view="mcp"><span>⇄</span> MCP servers</button>
-        <button class="nav-item" data-view="approvals"><span>◇</span> Approvals</button>
         <button class="nav-item" data-view="diagnostics"><span>⌁</span> Diagnostics</button>
-        <button class="nav-item" data-view="settings"><span>◌</span> Settings</button>
+        <button class="nav-item" data-view="settings"><span>⚙</span> Settings</button>
       </nav>
+      <div class="sidebar-label sidebar-label-spaced">RECENT TASKS</div>
+      <div id="chat-history-list" class="chat-history-list"><p class="muted tiny">Connect to load recent tasks.</p></div>
       <div class="sidebar-footer">
         <div class="sidebar-label">SELECTED AGENT</div>
         <select id="global-agent-select" aria-label="Selected agent" disabled>
@@ -62,7 +65,7 @@
         </form>
       </section>
 
-      <section id="view-overview" class="view active">
+      <section id="view-overview" class="view">
         <div class="page-heading">
           <div><p class="eyebrow">SYSTEM</p><h1>Overview</h1><p class="muted">Live status from the runtime host and persistent task store.</p></div>
         </div>
@@ -97,18 +100,18 @@
         </div>
       </section>
 
-      <section id="view-workspace" class="view">
-        <div class="page-heading"><div><p class="eyebrow">AGENT OPERATIONS</p><h1>Agent workspace</h1><p class="muted">Chat with an agent, choose its model, inspect tools and open its isolated desktop.</p></div></div>
-        <div id="workspace-no-agent" class="notice">Select or create an agent to open its workspace.</div>
+      <section id="view-workspace" class="view active">
+        <div class="page-heading"><div><p class="eyebrow">AGENT OPERATIONS</p><h1>Chat</h1><p class="muted">A focused workspace for your agents, models and work.</p></div></div>
+        <div id="workspace-no-agent" class="chat-empty-state"><div class="empty-orb">G</div><h2>Start a conversation</h2><p>Select an agent or create one to begin. Your agent runs through the authenticated local runtime.</p><button class="button button-primary" type="button" data-go="agents">Choose or create an agent</button></div>
         <div id="workspace-content" class="workspace-grid hidden">
           <div class="workspace-main">
             <article class="panel">
-              <div class="panel-heading"><div><h2 id="workspace-agent-title">Agent chat</h2><p id="workspace-agent-subtitle" class="muted tiny">—</p></div><button id="open-desktop" class="button button-primary" disabled>Open live desktop ↗</button></div>
-              <div id="chat-transcript" class="chat-transcript"><p class="muted">Task replies will appear here. Existing history is available from Tasks & history.</p></div>
+              <div class="panel-heading chat-heading"><div><p class="eyebrow">ACTIVE AGENT</p><h2 id="workspace-agent-title">Choose an agent</h2><p id="workspace-agent-subtitle" class="muted tiny">Select an agent to start</p></div><div class="row-actions"><button id="open-desktop" class="button button-quiet" disabled>Open desktop ↗</button></div></div>
+              <div id="chat-transcript" class="chat-transcript" aria-live="polite" aria-label="Conversation"><div class="chat-welcome"><div class="welcome-mark">G</div><h2>What would you like to work on?</h2><p>Ask an agent to research, build, analyze or use its assigned tools.</p></div></div>
               <form id="chat-form" class="chat-form">
                 <label class="sr-only" for="chat-input">Message to agent</label>
-                <textarea id="chat-input" rows="3" maxlength="12000" placeholder="Give this agent a task…" required></textarea>
-                <div class="input-row"><span class="muted tiny">Turns are executed by the configured model through the central tool registry.</span><button type="submit" class="button button-primary">Send task</button></div>
+                <textarea id="chat-input" rows="3" maxlength="12000" placeholder="Message your agent…" aria-label="Message your agent" required></textarea>
+                <div class="composer-footer"><span class="muted tiny">Uses this agent’s configured model and assigned tools · task responses are not streamed</span><button type="submit" class="button button-primary">Send <span aria-hidden="true">↑</span></button></div>
               </form>
             </article>
             <article class="panel">
