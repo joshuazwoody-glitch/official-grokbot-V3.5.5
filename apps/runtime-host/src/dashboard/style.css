@@ -98,3 +98,15 @@ body.light-theme .chat-history-item:hover{background:#f0f1f6;color:#202333}
 body.light-theme .button-quiet{background:#f3f4f8;border-color:#dce0e9;color:#33384b}
 body.light-theme .metric-card,body.light-theme .provider-card,body.light-theme .list-row,body.light-theme .task-row{background:#fff;border-color:#e0e2eb}
 body.light-theme .notice{background:#f2f0ff;border-color:#ddd7f5;color:#4a4663}
+
+.workspace-tools-drawer{border:1px solid #292f3c;border-radius:13px;background:#121620;overflow:hidden}
+.workspace-tools-drawer>summary{list-style:none;cursor:pointer;padding:14px 16px;color:#c8c2e8;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between}
+.workspace-tools-drawer>summary::-webkit-details-marker{display:none}
+.workspace-tools-drawer>summary:after{content:"＋";color:#a99bff;font-size:16px}
+.workspace-tools-drawer[open]>summary:after{content:"−"}
+.workspace-tools-content{display:grid;gap:12px;padding:0 12px 12px}
+.workspace-tools-content>.panel{margin:0}
+body.light-theme .workspace-tools-drawer{background:#fff;border-color:#e0e2eb}
+body.light-theme .workspace-tools-drawer>summary{color:#4a4663}
+.chat-history-item:focus-visible,.new-chat-button:focus-visible,.workspace-tools-drawer>summary:focus-visible{outline:2px solid #a99bff;outline-offset:2px}
+@media(max-width:650px){.workspace-tools-drawer>summary{padding:12px}.workspace-tools-content{padding:0 8px 8px}}
