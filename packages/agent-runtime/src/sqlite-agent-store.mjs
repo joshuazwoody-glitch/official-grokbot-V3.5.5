@@ -128,6 +128,12 @@ const MIGRATIONS = [{
       ) STRICT;
     `);
   }
+}, {
+  id: '005_dag_scheduler_options',
+  checksum: migrationChecksum('grokbot-agent-store-v5:dag_scheduler_options'),
+  up(db) {
+    db.exec(`ALTER TABLE dag_runs ADD COLUMN scheduler_options_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(scheduler_options_json))`);
+  }
 }];
 
 function assertId(value, pattern, label) {
@@ -923,6 +929,7 @@ export function createSqliteAgentStore(options = {}) {
       dagRunId: row.dag_run_id,
       graphHash: row.graph_hash,
       graph: parseJson(row.graph_json, 'DAG graph'),
+      options: parseJson(row.scheduler_options_json ?? '{}', 'DAG scheduler options'),
       status: row.status,
       progress: parseJson(row.progress_json, 'DAG progress'),
       result: row.result_json ? parseJson(row.result_json, 'DAG result') : null,
@@ -945,20 +952,21 @@ export function createSqliteAgentStore(options = {}) {
       throw new AgentStoreError('INVALID_DAG', 'DAG graph and task records must contain 1-100 matching nodes');
     }
     const graphJson = serialize(input.graph);
+    const optionsJson = serialize(input.options ?? {});
     const db = await ready(), now = clock();
     return db.transaction((tx) => {
       const existing = tx.prepare('SELECT * FROM dag_runs WHERE dag_run_id=?').get(input.dagRunId);
       if (existing) {
-        if (existing.graph_hash !== input.graphHash || existing.graph_json !== graphJson) {
+        if (existing.graph_hash !== input.graphHash || existing.graph_json !== graphJson || (existing.scheduler_options_json ?? '{}') !== optionsJson) {
           throw new AgentStoreError('DAG_RUN_CONFLICT', 'DAG run ID already exists with a different graph');
         }
         return { created: false, run: decodeDagRun(existing) };
       }
       tx.prepare(`INSERT INTO dag_runs(
         dag_run_id, graph_hash, graph_json, status, progress_json, result_json, error,
-        lease_owner, lease_id, fencing_token, lease_expires_at, created_at, updated_at
-      ) VALUES(?, ?, ?, 'pending', ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`)
-        .run(input.dagRunId, input.graphHash, graphJson, serialize({ completed: [], blocked: [], failed: [] }), now, now);
+        lease_owner, lease_id, fencing_token, lease_expires_at, created_at, updated_at, scheduler_options_json
+      ) VALUES(?, ?, ?, 'pending', ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`)
+        .run(input.dagRunId, input.graphHash, graphJson, serialize({ completed: [], blocked: [], failed: [] }), now, now, optionsJson);
       for (const taskInput of input.tasks) {
         const task = makeTaskRecord({ ...taskInput, dagRunId: input.dagRunId });
         insertTask(tx, task);
