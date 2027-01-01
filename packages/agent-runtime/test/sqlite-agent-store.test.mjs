@@ -823,7 +823,7 @@ test('task artifact bounds and metadata names are enforced before storage', asyn
   );
   await assert.rejects(
     () => store.putTaskArtifact('agent-a', 'artifact-bounds', 'bad-provenance', 'x', {
-      provenance: { circular: null, secret: 1n }
+      provenance: { circular: null, sequenceNumber: 1n }
     }),
     { code: 'INVALID_PROVENANCE' }
   );
