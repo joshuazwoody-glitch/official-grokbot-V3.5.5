@@ -367,7 +367,10 @@ test('agent-scoped click, type and key actions validate input and use fixed comm
   }
 
   const execCalls = calls.filter((args) => args[0] === 'container' && args[1] === 'exec');
-  assert.equal(execCalls.length, 6);
+  const actionExecCalls = execCalls.filter((args) => args.includes('xdotool'));
+  assert.equal(actionExecCalls.length, 6);
+  assert.equal(execCalls.length, 7, 'desktop startup also probes the private egress proxy health endpoint');
+  assert.ok(execCalls.some((args) => args.includes('/usr/bin/node') && args.includes('127.0.0.1:3128/health'));
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('mousemove')));
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('type')));
   assert.ok(execCalls.some((args) => args.includes('xdotool') && args.includes('key')));

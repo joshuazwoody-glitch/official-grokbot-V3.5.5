@@ -899,7 +899,11 @@ export async function createDesktopManager(options = {}) {
             Object.keys(body).length !== 1 || !Array.isArray(body.allowlist)) {
           throw new HttpError(400, 'Expected JSON body containing only an allowlist array');
         }
-        const nextPolicy = normalizeEgressPolicy(body.allowlist);
+        let nextPolicy;
+        try { nextPolicy = normalizeEgressPolicy(body.allowlist); }
+        catch (error) {
+          throw new HttpError(400, String(error?.message ?? 'Invalid egress allowlist').slice(0, 300));
+        }
         return sendJson(response, 200, await exclusive(async () => {
           const previous = record.egressPolicy;
           await docker(['container', 'stop', '--time', '2', record.egressProxy], 15_000).catch((error) => {

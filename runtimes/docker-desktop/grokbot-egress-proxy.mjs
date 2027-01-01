@@ -146,8 +146,12 @@ export async function authorizeDestination(host, port, rules, lookup = dns.looku
     error.code = 'EGRESS_DNS_FAILED';
     throw error;
   }
-  if (!Array.isArray(answers) || answers.length === 0 ||
-      answers.some((entry) => !entry || !isPublicAddress(entry.address))) {
+  if (!Array.isArray(answers) || answers.length === 0) {
+    const error = new Error('Destination DNS lookup returned no addresses');
+    error.code = 'EGRESS_DNS_FAILED';
+    throw error;
+  }
+  if (answers.some((entry) => !entry || !isPublicAddress(entry.address))) {
     const error = new Error('Destination resolved to a prohibited or non-public address');
     error.code = 'EGRESS_ADDRESS_DENIED';
     throw error;
