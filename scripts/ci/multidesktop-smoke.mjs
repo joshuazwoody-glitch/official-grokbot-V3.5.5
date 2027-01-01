@@ -37,6 +37,22 @@ async function dockerJson(args) {
   return result.stdout;
 }
 
+async function dockerAttempt(args) {
+  try {
+    const result = await execFile('docker', args, {
+      encoding: 'utf8',
+      windowsHide: true,
+      shell: false,
+      timeout: 20_000,
+      maxBuffer: 2 * 1024 * 1024
+    });
+    return { stdout: result.stdout, stderr: result.stderr, code: 0 };
+  } catch (error) {
+    if (typeof error?.code !== 'number') throw error;
+    return { stdout: error.stdout ?? '', stderr: error.stderr ?? '', code: error.code };
+  }
+}
+
 async function apiAt(baseUrl, route, { method = 'GET', body, agentId } = {}) {
   const response = await fetch(baseUrl + route, {
     method,
@@ -245,13 +261,14 @@ try {
 
   // Policies are independent: the specialist remains default-deny even after
   // the coordinator receives an allow rule for the same public hostname.
-  const specialistDenied = await dockerJson([
+  const specialistDenied = await dockerAttempt([
     'container', 'exec', specialist.container, '/usr/bin/curl',
     '--proxy', 'http://grokbot-egress-proxy:3128', '--noproxy', '',
     '--connect-timeout', '3', '--max-time', '5',
     '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'https://example.com/'
   ]);
-  assert.equal(specialistDenied.trim(), '403', 'one agent policy must not grant another agent egress');
+  assert.match(specialistDenied.stderr, /CONNECT tunnel failed, response 403/,
+    'one agent policy must not grant another agent egress');
 
   for (const destination of [
     'http://10.0.0.1/',
