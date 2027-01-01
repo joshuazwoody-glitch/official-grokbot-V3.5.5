@@ -967,6 +967,25 @@ export function createSqliteAgentStore(options = {}) {
         !Array.isArray(input.tasks) || input.tasks.length !== input.graph.length) {
       throw new AgentStoreError('INVALID_DAG', 'DAG graph and task records must contain 1-100 matching nodes');
     }
+    const graphKeys = new Set();
+    for (const node of input.graph) {
+      assertId(node?.agentId, AGENT_ID, 'DAG node agent ID');
+      assertId(node?.taskId, TASK_ID, 'DAG node task ID');
+      const key = JSON.stringify([node.agentId, node.taskId]);
+      if (graphKeys.has(key)) throw new AgentStoreError('INVALID_DAG', 'DAG graph contains duplicate task identities');
+      graphKeys.add(key);
+    }
+    const taskKeys = new Set();
+    for (const task of input.tasks) {
+      assertId(task?.agentId, AGENT_ID, 'DAG task agent ID');
+      assertId(task?.taskId, TASK_ID, 'DAG task ID');
+      const key = JSON.stringify([task.agentId, task.taskId]);
+      if (taskKeys.has(key)) throw new AgentStoreError('INVALID_DAG', 'DAG task list contains duplicate identities');
+      taskKeys.add(key);
+    }
+    if (graphKeys.size !== taskKeys.size || [...graphKeys].some((key) => !taskKeys.has(key))) {
+      throw new AgentStoreError('INVALID_DAG', 'DAG graph nodes and durable task records must match exactly');
+    }
     const graphJson = serialize(input.graph);
     const optionsJson = serialize(input.options ?? {});
     const db = await ready(), now = clock();

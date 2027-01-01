@@ -581,3 +581,84 @@ test('independent recovery processes cannot claim the same due retry', async (t)
   assert.equal(results.flat().filter((id) => id === 'single-retry').length, 1);
   assert.equal((await store.getTask('worker-a', 'single-retry')).status, 'retry_claimed');
 });
+
+
+test('DAG runs persist scheduler options and reject stale scheduler progress writers', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-dag-run-fence-'));
+  let now = 800_000;
+  const store = createSqliteAgentStore({ dataDir: dir, clock: () => now });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const graph = [{ agentId: 'agent-a', taskId: 'fenced-node', input: 'node', dependencies: [] }];
+  const options = { maxConcurrent: 2, leaseMs: 1000, pollIntervalMs: 200 };
+  const created = await store.createDagRun({
+    dagRunId: 'dag-fenced-run', graphHash: 'a'.repeat(64), graph, options,
+    tasks: [{ ...graph[0], status: 'queued', maxAttempts: 1, autoRecover: false }]
+  });
+  assert.equal(created.created, true);
+  assert.deepEqual(created.run.options, options);
+  assert.equal((await store.getTask('agent-a', 'fenced-node')).dagRunId, 'dag-fenced-run');
+  const duplicate = await store.createDagRun({
+    dagRunId: 'dag-fenced-run', graphHash: 'a'.repeat(64), graph, options,
+    tasks: [{ ...graph[0], status: 'queued', maxAttempts: 1, autoRecover: false }]
+  });
+  assert.equal(duplicate.created, false);
+  await assert.rejects(() => store.createDagRun({
+    dagRunId: 'dag-fenced-run', graphHash: 'b'.repeat(64), graph, options,
+    tasks: [{ ...graph[0], status: 'queued', maxAttempts: 1, autoRecover: false }]
+  }), { code: 'DAG_RUN_CONFLICT' });
+  const first = await store.claimDagRunLease({ dagRunId: 'dag-fenced-run', ownerId: 'scheduler-a', leaseMs: 1000 });
+  assert.equal(first.acquired, true);
+  now = first.expiresAt;
+  const second = await store.claimDagRunLease({ dagRunId: 'dag-fenced-run', ownerId: 'scheduler-b', leaseMs: 5000 });
+  assert.equal(second.acquired, true);
+  assert.equal(second.fencingToken, first.fencingToken + 1);
+  await assert.rejects(() => store.updateDagRunWithFence('dag-fenced-run', first, {
+    status: 'completed', result: { stale: true }
+  }), { code: 'STALE_DAG_FENCE' });
+  const updated = await store.updateDagRunWithFence('dag-fenced-run', second, {
+    status: 'running', progress: { resumed: true }
+  });
+  assert.deepEqual(updated.progress, { resumed: true });
+  await assert.rejects(() => store.updateTaskWithDagLease(
+    'dag-fenced-run', first, 'agent-a', 'fenced-node', { status: 'blocked' }
+  ), { code: 'STALE_DAG_FENCE' });
+  assert.equal((await store.updateTaskWithDagLease(
+    'dag-fenced-run', second, 'agent-a', 'fenced-node',
+    { status: 'blocked', error: 'dependency failed' }
+  )).status, 'blocked');
+});
+
+test('independent scheduler processes cannot acquire the same DAG run lease', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grokbot-dag-process-lease-'));
+  const store = createSqliteAgentStore({ dataDir: dir });
+  t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const graph = [{ agentId: 'agent-a', taskId: 'process-node', input: 'node', dependencies: [] }];
+  await store.createDagRun({
+    dagRunId: 'dag-process-lease', graphHash: 'c'.repeat(64), graph,
+    options: { maxConcurrent: 1, leaseMs: 10000, pollIntervalMs: 250 },
+    tasks: [{ ...graph[0], status: 'queued', maxAttempts: 1, autoRecover: false }]
+  });
+  const moduleUrl = new URL('../src/sqlite-agent-store.mjs', import.meta.url).href;
+  const script = `
+    import { createSqliteAgentStore } from ${JSON.stringify(moduleUrl)};
+    const [dataDir, ownerId] = process.argv.slice(1);
+    const childStore = createSqliteAgentStore({ dataDir, busyTimeoutMs: 10000 });
+    try {
+      const claim = await childStore.claimDagRunLease({
+        dagRunId: 'dag-process-lease', ownerId, leaseMs: 10000
+      });
+      process.stdout.write(JSON.stringify(claim));
+    } finally { await childStore.close(); }
+  `;
+  const run = (ownerId) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, ownerId], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (chunk) => stdout += chunk);
+    child.stderr.on('data', (chunk) => stderr += chunk);
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr + stdout)));
+  });
+  const claims = await Promise.all([run('scheduler-process-a'), run('scheduler-process-b')]);
+  assert.equal(claims.filter((claim) => claim.acquired).length, 1);
+  assert.equal(claims.filter((claim) => claim.reason === 'leased').length, 1);
+});
