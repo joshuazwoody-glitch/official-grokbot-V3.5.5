@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, readFile, readdir } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, readdir } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { AgentStoreError } from './agent-store.mjs';
 import { createSqliteDatabase, migrationChecksum } from './sqlite-database.mjs';
@@ -134,6 +135,40 @@ const MIGRATIONS = [{
   up(db) {
     db.exec(`ALTER TABLE dag_runs ADD COLUMN scheduler_options_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(scheduler_options_json))`);
   }
+}, {
+  id: '006_shared_task_artifacts',
+  checksum: migrationChecksum('grokbot-agent-store-v6:task_artifacts,task_context_grants'),
+  up(db) {
+    db.exec(`
+      CREATE TABLE task_artifacts (
+        artifact_id TEXT PRIMARY KEY NOT NULL,
+        owner_agent_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        version INTEGER NOT NULL CHECK(version > 0),
+        kind TEXT NOT NULL CHECK(kind IN ('artifact', 'context', 'attachment')),
+        sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+        byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
+        media_type TEXT NOT NULL,
+        provenance_json TEXT NOT NULL CHECK(json_valid(provenance_json)),
+        created_at INTEGER NOT NULL,
+        UNIQUE(owner_agent_id, task_id, name, version),
+        FOREIGN KEY(owner_agent_id, task_id) REFERENCES tasks(agent_id, task_id) ON DELETE CASCADE
+      ) STRICT;
+      CREATE INDEX task_artifacts_task_idx ON task_artifacts(owner_agent_id, task_id, name, version DESC);
+      CREATE INDEX task_artifacts_hash_idx ON task_artifacts(sha256);
+      CREATE TABLE task_context_grants (
+        owner_agent_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        grantee_agent_id TEXT NOT NULL,
+        granted_at INTEGER NOT NULL,
+        granted_by_agent_id TEXT NOT NULL,
+        PRIMARY KEY(owner_agent_id, task_id, grantee_agent_id),
+        FOREIGN KEY(owner_agent_id, task_id) REFERENCES tasks(agent_id, task_id) ON DELETE CASCADE
+      ) STRICT;
+      CREATE INDEX task_context_grants_grantee_idx ON task_context_grants(grantee_agent_id, owner_agent_id, task_id);
+    `);
+  }
 }];
 
 function assertId(value, pattern, label) {
@@ -225,6 +260,11 @@ export function createSqliteAgentStore(options = {}) {
   const root = path.resolve(options.dataDir ?? './data/agents');
   const clock = typeof options.clock === 'function' ? options.clock : Date.now;
   const filename = path.resolve(options.databasePath ?? path.join(root, 'agent-store.sqlite'));
+  const taskArtifactsDir = path.join(root, 'task-artifacts');
+  const maxTaskArtifactBytes = options.maxTaskArtifactBytes ?? 32 * 1024 * 1024;
+  if (!Number.isInteger(maxTaskArtifactBytes) || maxTaskArtifactBytes < 1024 || maxTaskArtifactBytes > 64 * 1024 * 1024) {
+    throw new TypeError('maxTaskArtifactBytes must be between 1024 and 67108864');
+  }
   const maxHistoryMessages = options.maxHistoryMessages ?? 500;
   const maxRecordBytes = options.maxRecordBytes ?? 12 * 1024 * 1024;
   let database = null;
@@ -960,6 +1000,188 @@ export function createSqliteAgentStore(options = {}) {
     })).slice(0, limit);
   }
 
+  async function ensureTaskArtifactDirectory() {
+    await mkdir(taskArtifactsDir, { recursive: true, mode: 0o700 });
+    await chmod(taskArtifactsDir, 0o700);
+    const stat = await lstat(taskArtifactsDir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new AgentStoreError('ARTIFACT_STORE_UNSAFE', 'Task artifact directory must be a real directory, not a symbolic link');
+    }
+  }
+  function artifactBuffer(content) {
+    if (typeof content === 'string') return Buffer.from(content, 'utf8');
+    if (Buffer.isBuffer(content) || content instanceof Uint8Array) return Buffer.from(content);
+    throw new TypeError('Task artifact content must be a string, Buffer, or Uint8Array');
+  }
+  function decodeArtifact(row) {
+    return {
+      artifactId: row.artifact_id,
+      ownerAgentId: row.owner_agent_id,
+      taskId: row.task_id,
+      name: row.name,
+      version: row.version,
+      kind: row.kind,
+      sha256: row.sha256,
+      byteLength: row.byte_length,
+      mediaType: row.media_type,
+      provenance: parseJson(row.provenance_json, 'Artifact provenance'),
+      createdAt: row.created_at
+    };
+  }
+  async function writeTaskArtifactBlob(bytes, digest) {
+    await ensureTaskArtifactDirectory();
+    const target = path.join(taskArtifactsDir, digest + '.blob');
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    try {
+      const handle = await open(target, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow, 0o600);
+      try {
+        await handle.writeFile(bytes);
+        await handle.sync();
+      } finally { await handle.close(); }
+      await chmod(target, 0o600);
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw new AgentStoreError('ARTIFACT_WRITE_FAILED', String(error?.message ?? error).slice(0, 300));
+      const existing = await readTaskArtifactBlob(digest, bytes.length);
+      if (!existing.equals(bytes)) throw new AgentStoreError('ARTIFACT_INTEGRITY_ERROR', 'Existing content-addressed artifact does not match its digest');
+    }
+  }
+  async function readTaskArtifactBlob(digest, byteLength) {
+    await ensureTaskArtifactDirectory();
+    const target = path.join(taskArtifactsDir, digest + '.blob');
+    let handle;
+    try {
+      handle = await open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size !== byteLength || stat.size > maxTaskArtifactBytes) {
+        throw new AgentStoreError('ARTIFACT_INVALID_FILE', 'Artifact blob has an unexpected type or size');
+      }
+      const bytes = await handle.readFile();
+      if (createHash('sha256').update(bytes).digest('hex') !== digest) {
+        throw new AgentStoreError('ARTIFACT_INTEGRITY_ERROR', 'Task artifact failed its SHA-256 integrity check');
+      }
+      return bytes;
+    } catch (error) {
+      if (error instanceof AgentStoreError) throw error;
+      throw new AgentStoreError('ARTIFACT_READ_FAILED', String(error?.message ?? error).slice(0, 300));
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  }
+  async function putTaskArtifact(ownerAgentId, taskId, name, content, artifactOptions = {}) {
+    assertId(ownerAgentId, AGENT_ID, 'artifact owner agent ID');
+    assertId(taskId, TASK_ID, 'artifact task ID');
+    if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/.test(name)) {
+      throw new AgentStoreError('INVALID_ARTIFACT_NAME', 'Artifact name must be a bounded safe identifier');
+    }
+    const kind = artifactOptions.kind ?? 'artifact';
+    if (!['artifact', 'context', 'attachment'].includes(kind)) throw new AgentStoreError('INVALID_ARTIFACT_KIND', 'Unsupported task artifact kind');
+    const mediaType = artifactOptions.mediaType ?? 'application/octet-stream';
+    if (typeof mediaType !== 'string' || !/^[a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,63}$/i.test(mediaType)) {
+      throw new AgentStoreError('INVALID_MEDIA_TYPE', 'Artifact media type must be a valid bounded MIME type');
+    }
+    const bytes = artifactBuffer(content);
+    if (bytes.length > maxTaskArtifactBytes) throw new AgentStoreError('ARTIFACT_TOO_LARGE', 'Task artifact exceeds the configured byte limit');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const provenance = artifactOptions.provenance ?? {};
+    if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance) ||
+        Buffer.byteLength(JSON.stringify(redactSecrets(provenance)), 'utf8') > 16 * 1024) {
+      throw new AgentStoreError('INVALID_PROVENANCE', 'Artifact provenance must be a JSON object no larger than 16 KiB');
+    }
+    const provenanceJson = serialize(redactSecrets({
+      ...provenance, ownerAgentId, taskId,
+      createdBy: provenance.createdBy ?? ownerAgentId,
+      recordedAt: new Date(clock()).toISOString()
+    }));
+    await writeTaskArtifactBlob(bytes, sha256);
+    const db = await ready(), now = clock(), artifactId = randomUUID();
+    return db.transaction((tx) => {
+      const task = tx.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(ownerAgentId, taskId);
+      if (!task) throw new AgentStoreError('TASK_NOT_FOUND', 'Artifact owner task does not exist');
+      const version = (tx.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM task_artifacts WHERE owner_agent_id=? AND task_id=? AND name=?')
+        .get(ownerAgentId, taskId, name).version ?? 0) + 1;
+      tx.prepare(`INSERT INTO task_artifacts(
+        artifact_id, owner_agent_id, task_id, name, version, kind, sha256, byte_length,
+        media_type, provenance_json, created_at
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(artifactId, ownerAgentId, taskId, name, version, kind, sha256, bytes.length, mediaType, provenanceJson, now);
+      return decodeArtifact(tx.prepare('SELECT * FROM task_artifacts WHERE artifact_id=?').get(artifactId));
+    });
+  }
+  async function grantTaskContext(ownerAgentId, taskId, granteeAgentId) {
+    assertId(ownerAgentId, AGENT_ID, 'context owner agent ID');
+    assertId(taskId, TASK_ID, 'context task ID');
+    assertId(granteeAgentId, AGENT_ID, 'context grantee agent ID');
+    if (ownerAgentId === granteeAgentId) return true;
+    const db = await ready(), now = clock();
+    return db.transaction((tx) => {
+      const task = tx.prepare('SELECT 1 AS valid FROM tasks WHERE agent_id=? AND task_id=?').get(ownerAgentId, taskId);
+      if (!task) throw new AgentStoreError('TASK_NOT_FOUND', 'Context owner task does not exist');
+      tx.prepare(`INSERT INTO task_context_grants(owner_agent_id, task_id, grantee_agent_id, granted_at, granted_by_agent_id)
+        VALUES(?, ?, ?, ?, ?)
+        ON CONFLICT(owner_agent_id, task_id, grantee_agent_id) DO NOTHING`)
+        .run(ownerAgentId, taskId, granteeAgentId, now, ownerAgentId);
+      return true;
+    });
+  }
+  async function revokeTaskContext(ownerAgentId, taskId, granteeAgentId) {
+    assertId(ownerAgentId, AGENT_ID, 'context owner agent ID');
+    assertId(taskId, TASK_ID, 'context task ID');
+    assertId(granteeAgentId, AGENT_ID, 'context grantee agent ID');
+    const db = await ready();
+    return db.transaction((tx) => tx.prepare(
+      'DELETE FROM task_context_grants WHERE owner_agent_id=? AND task_id=? AND grantee_agent_id=?'
+    ).run(ownerAgentId, taskId, granteeAgentId).changes === 1);
+  }
+  function assertTaskContextAccess(tx, requesterAgentId, ownerAgentId, taskId) {
+    if (requesterAgentId === ownerAgentId) return;
+    const grant = tx.prepare(`SELECT 1 AS allowed FROM task_context_grants
+      WHERE owner_agent_id=? AND task_id=? AND grantee_agent_id=?`)
+      .get(ownerAgentId, taskId, requesterAgentId);
+    if (!grant) throw new AgentStoreError('ARTIFACT_FORBIDDEN', 'Agent has not been granted access to this task context');
+  }
+  async function listTaskArtifacts(requesterAgentId, ownerAgentId, taskId, listOptions = {}) {
+    assertId(requesterAgentId, AGENT_ID, 'requesting agent ID');
+    assertId(ownerAgentId, AGENT_ID, 'artifact owner agent ID');
+    assertId(taskId, TASK_ID, 'task ID');
+    const limit = listOptions.limit ?? 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new AgentStoreError('INVALID_LIMIT', 'Artifact list limit must be from 1 to 500');
+    const db = await ready();
+    return db.transaction((tx) => {
+      assertTaskContextAccess(tx, requesterAgentId, ownerAgentId, taskId);
+      return tx.prepare('SELECT * FROM task_artifacts WHERE owner_agent_id=? AND task_id=? ORDER BY name, version DESC LIMIT ?')
+        .all(ownerAgentId, taskId, limit).map(decodeArtifact);
+    }, 'DEFERRED');
+  }
+  async function readTaskArtifact(requesterAgentId, artifactId) {
+    assertId(requesterAgentId, AGENT_ID, 'requesting agent ID');
+    if (typeof artifactId !== 'string' || !/^[0-9a-f-]{36}$/i.test(artifactId)) {
+      throw new AgentStoreError('INVALID_ARTIFACT_ID', 'Artifact ID must be a UUID');
+    }
+    const db = await ready();
+    const row = db.prepare('SELECT * FROM task_artifacts WHERE artifact_id=?').get(artifactId);
+    if (!row) return null;
+    db.transaction((tx) => assertTaskContextAccess(tx, requesterAgentId, row.owner_agent_id, row.task_id), 'DEFERRED');
+    const metadata = decodeArtifact(row);
+    const bytes = await readTaskArtifactBlob(metadata.sha256, metadata.byteLength);
+    return { ...metadata, content: bytes };
+  }
+  async function getTaskContext(requesterAgentId, ownerAgentId, taskId, contextOptions = {}) {
+    assertId(requesterAgentId, AGENT_ID, 'requesting agent ID');
+    assertId(ownerAgentId, AGENT_ID, 'context owner agent ID');
+    assertId(taskId, TASK_ID, 'task ID');
+    const db = await ready();
+    const row = db.prepare('SELECT record_json FROM tasks WHERE agent_id=? AND task_id=?').get(ownerAgentId, taskId);
+    if (!row) return null;
+    db.transaction((tx) => assertTaskContextAccess(tx, requesterAgentId, ownerAgentId, taskId), 'DEFERRED');
+    const task = parseJson(row.record_json, 'Task record');
+    const artifacts = await listTaskArtifacts(requesterAgentId, ownerAgentId, taskId, { limit: contextOptions.artifactLimit ?? 100 });
+    return {
+      ownerAgentId, taskId, status: task.status, assignedRole: task.assignedRole,
+      input: task.input, outputPreview: typeof task.output === 'string' ? task.output.slice(0, 4000) : null,
+      outputAvailableAsArtifact: artifacts.some((artifact) => artifact.kind === 'artifact'),
+      error: task.error ?? null, attempt: task.attempt ?? 1, artifacts
+    };
+  }
   function decodeDagRun(row) {
     if (!row) return null;
     return {
@@ -1164,6 +1386,7 @@ export function createSqliteAgentStore(options = {}) {
     loadHistory, appendHistory, appendHistoryWithFence, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks,
     requestTaskCancellation, claimTaskLease, getTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases, scheduleRecoverableTasks, claimDueTaskRetries, releaseTaskRetryClaim,
     createDagRun, getDagRun, listDagRuns, listRecoverableDagRuns, claimDagRunLease, renewDagRunLease, releaseDagRunLease, updateDagRunWithFence, updateTaskWithDagLease,
+    putTaskArtifact, grantTaskContext, revokeTaskContext, listTaskArtifacts, readTaskArtifact, getTaskContext,
     sendAgentMessage, receiveAgentMessages, claimAgentMessages, renewAgentMessageClaim, releaseAgentMessageClaim, acknowledgeAgentMessage, listRunnableTasks
   };
 }
