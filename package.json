@@ -19,6 +19,8 @@
     "desktop:test": "npm run test --workspace @grokbot/desktop-manager",
     "tools:test": "npm run test --workspace @grokbot/tool-system",
     "mcp:test": "npm run test --workspace @grokbot/mcp-client",
+    "mcp:control:test": "node --test scripts/mcp-control-server.test.mjs",
+    "mcp:control": "node scripts/mcp-control-server.mjs",
     "agent:test": "npm run test --workspace @grokbot/agent-runtime",
     "host:start": "npm run start --workspace @grokbot/runtime-host",
     "host:test": "npm run test --workspace @grokbot/runtime-host",

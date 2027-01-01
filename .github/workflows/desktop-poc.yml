@@ -39,6 +39,8 @@ jobs:
         run: npm run host:test
       - name: Run MCP supervisor tests
         run: npm run mcp:test
+      - name: Run bounded MCP control server tests
+        run: npm run mcp:control:test
       - name: Build the desktop image
         run: npm run desktop:build
       - name: Launch desktop and smoke-test noVNC
@@ -75,6 +77,8 @@ jobs:
         run: npm run host:test
       - name: Run MCP supervisor tests on Windows
         run: npm run mcp:test
+      - name: Run bounded MCP control server tests on Windows
+        run: npm run mcp:control:test
 
   dependency-security-audit:
     name: Dependency vulnerability audit
