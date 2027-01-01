@@ -460,6 +460,35 @@ export function createSqliteAgentStore(options = {}) {
       return record;
     });
   }
+  async function appendHistoryWithFence(agentId, items, lease) {
+    assertId(agentId, AGENT_ID, 'agent ID');
+    if (!Array.isArray(items)) throw new TypeError('History append must be an array');
+    const db = await ready();
+    return db.transaction((tx) => {
+      const active = tx.prepare(`SELECT 1 AS valid FROM task_leases WHERE agent_id=? AND task_id=?
+        AND owner_id=? AND lease_id=? AND fencing_token=? AND expires_at>?`)
+        .get(agentId, lease?.taskId, lease?.ownerId, lease?.leaseId, lease?.fencingToken, Date.now());
+      if (!active) throw new AgentStoreError('STALE_FENCE', 'History append rejected because the task lease is expired or fenced');
+      return appendHistoryInTransaction(tx, agentId, items);
+    });
+  }
+  async function requestTaskCancellation(agentId, taskId, reason = 'Cancellation requested') {
+    assertId(agentId, AGENT_ID, 'agent ID'); assertId(taskId, TASK_ID, 'task ID');
+    const db = await ready(), now = new Date().toISOString();
+    return db.transaction((tx) => {
+      const row = tx.prepare('SELECT record_json FROM tasks WHERE agent_id=? AND task_id=?').get(agentId, taskId);
+      if (!row) return false;
+      const record = parseJson(row.record_json, 'Task record');
+      if (!['queued', 'running', 'interrupted'].includes(record.status)) return false;
+      record.status = 'cancelled';
+      record.error = String(reason).slice(0, 500);
+      record.finishedAt = now;
+      record.updatedAt = now;
+      record.events = [...(record.events ?? []), { type: 'task.cancel_requested', at: now }].slice(-200);
+      tx.prepare('UPDATE tasks SET status=?, record_json=? WHERE agent_id=? AND task_id=?').run('cancelled', serialize(record), agentId, taskId);
+      return true;
+    });
+  }
   async function getTask(agentId, taskId) {
     assertId(agentId, AGENT_ID, 'agent ID'); assertId(taskId, TASK_ID, 'task ID');
     const db = await ready();
@@ -490,8 +519,7 @@ export function createSqliteAgentStore(options = {}) {
     const db = await ready(), now = Date.now(), expiresAt = now + leaseMs;
     return db.transaction((tx) => {
       const task = tx.prepare('SELECT status FROM tasks WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
-      if (!task) throw new AgentStoreError('TASK_NOT_FOUND', 'Cannot lease a task that does not exist');
-      if (!['running', 'queued', 'stalled', 'interrupted'].includes(task.status)) throw new AgentStoreError('TASK_NOT_CLAIMABLE', 'Task status does not permit a lease');
+      if (task && !['running', 'queued', 'stalled', 'interrupted'].includes(task.status)) throw new AgentStoreError('TASK_NOT_CLAIMABLE', 'Task status does not permit a lease');
       const current = tx.prepare('SELECT * FROM task_leases WHERE agent_id = ? AND task_id = ?').get(input.agentId, input.taskId);
       if (current && current.expires_at > now) {
         if (current.owner_id === input.ownerId) return { acquired: true, agentId: input.agentId, taskId: input.taskId, ownerId: current.owner_id, leaseId: current.lease_id, fencingToken: current.fencing_token, expiresAt: current.expires_at };
@@ -622,8 +650,8 @@ export function createSqliteAgentStore(options = {}) {
   return {
     root, initialize, close, saveAgentConfig, getAgentConfig, listAgents,
     saveMcpServerConfig, getMcpServerConfig, listMcpServerConfigs, deleteMcpServerConfig,
-    loadHistory, appendHistory, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks,
-    claimTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases,
+    loadHistory, appendHistory, appendHistoryWithFence, createTask, createTaskWithHistory, updateTask, getTask, listTasks, listAllTasks,
+    requestTaskCancellation, claimTaskLease, renewTaskLease, releaseTaskLease, updateTaskWithFence, recoverExpiredTaskLeases,
     sendAgentMessage, receiveAgentMessages, acknowledgeAgentMessage, listRunnableTasks
   };
 }

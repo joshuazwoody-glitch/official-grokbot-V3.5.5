@@ -103,6 +103,8 @@ export function createAgentRuntime(options = {}) {
   const maxToolCalls = options.maxToolCalls ?? 32;
   const onEvent = options.onEvent ?? (async () => {});
   const queues = new Map();
+  const activeLeases = new Map();
+  const leaseKey = (agentId, taskId) => JSON.stringify([agentId, taskId]);
 
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 64) throw new TypeError('maxSteps must be between 1 and 64');
   if (!Number.isInteger(maxToolCalls) || maxToolCalls < 1 || maxToolCalls > 128) throw new TypeError('maxToolCalls must be between 1 and 128');
@@ -113,7 +115,9 @@ export function createAgentRuntime(options = {}) {
       try {
         const patch = { heartbeatAt: event.at ?? new Date().toISOString() };
         if (event.type !== 'model.delta') patch.event = event;
-        await store.updateTask(event.agentId, event.taskId, patch);
+        const lease = activeLeases.get(leaseKey(event.agentId, event.taskId));
+        if (lease && typeof store.updateTaskWithFence === 'function') await store.updateTaskWithFence(event.agentId, event.taskId, lease, patch);
+        else await store.updateTask(event.agentId, event.taskId, patch);
       } catch { /* a heartbeat must never mask the model/tool result */ }
     }
   }
@@ -122,7 +126,7 @@ export function createAgentRuntime(options = {}) {
     const agentId = request.agentId;
     if (typeof agentId !== 'string' || !AGENT_ID.test(agentId)) throw new TypeError('Invalid agent ID');
     if (typeof request.input !== 'string' || !request.input.trim()) throw new TypeError('A non-empty user message is required');
-    if (request.signal?.aborted) throw new Error('Turn cancelled before it started');
+    if (signal.aborted) throw new Error('Turn cancelled before it started');
 
     const taskId = request.taskId ?? randomUUID();
     if (typeof taskId !== 'string' || !TASK_ID.test(taskId)) throw new TypeError('Invalid task ID');
@@ -130,7 +134,30 @@ export function createAgentRuntime(options = {}) {
     let toolCalls = 0;
     let status = 'running';
     let finalText = '';
-
+    const controller = new AbortController();
+    const abortFromCaller = () => controller.abort(signal.reason ?? new Error('Turn cancelled'));
+    if (request.signal?.aborted) abortFromCaller();
+    else request.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    const signal = controller.signal;
+    let lease = null;
+    let heartbeatTimer = null;
+    let heartbeatBusy = false;
+    const supportsLeases = typeof store.claimTaskLease === 'function' &&
+      typeof store.renewTaskLease === 'function' && typeof store.releaseTaskLease === 'function';
+    if (supportsLeases) {
+      lease = await store.claimTaskLease({
+        agentId, taskId, ownerId: 'p' + process.pid + '-' + randomUUID(),
+        coordinatorId: request.parentTask?.agentId,
+        leaseMs: 30_000, maxPerWorker: 1, maxPerCoordinator: 2, maxGlobal: 4
+      });
+      if (!lease.acquired) {
+        request.signal?.removeEventListener('abort', abortFromCaller);
+        const error = new Error('Task lease unavailable: ' + lease.reason);
+        error.code = 'TASK_LEASE_BUSY';
+        throw error;
+      }
+      activeLeases.set(leaseKey(agentId, taskId), lease);
+    }
     const initialTask = {
       agentId, taskId, input: request.input, status, startedAt,
       parentTask: request.parentTask ?? null,
@@ -140,15 +167,51 @@ export function createAgentRuntime(options = {}) {
       maxAttempts: request.maxAttempts ?? 1
     };
     const initialHistory = [{ role: 'user', content: request.input }];
-    if (typeof store.createTaskWithHistory === 'function') {
-      await store.createTaskWithHistory(initialTask, agentId, initialHistory);
-    } else {
-      await store.createTask(initialTask);
-      await store.appendHistory(agentId, initialHistory);
-    }
-    await emit({ type: 'turn.started', agentId, taskId, at: startedAt });
-
     try {
+      const existingTask = await store.getTask?.(agentId, taskId);
+      if (!existingTask) {
+        if (typeof store.createTaskWithHistory === 'function') {
+          await store.createTaskWithHistory(initialTask, agentId, initialHistory);
+        } else {
+          await store.createTask(initialTask);
+          await store.appendHistory(agentId, initialHistory);
+        }
+      } else {
+        if (!['queued', 'running', 'interrupted', 'stalled'].includes(existingTask.status)) {
+          throw new Error('Task is not eligible for execution: ' + existingTask.status);
+        }
+        if (lease && typeof store.updateTaskWithFence === 'function') {
+          await store.updateTaskWithFence(agentId, taskId, lease, {
+            status: 'running', error: null, finishedAt: null, heartbeatAt: startedAt,
+            event: { type: 'task.reclaimed', at: startedAt, fencingToken: lease.fencingToken }
+          });
+        }
+      }
+      if (lease) {
+        heartbeatTimer = setInterval(async () => {
+          if (heartbeatBusy || signal.aborted) return;
+          heartbeatBusy = true;
+          try {
+            const current = await store.getTask(agentId, taskId);
+            if (current?.status === 'cancelled') {
+              controller.abort(new Error('Task cancelled by another process'));
+              return;
+            }
+            const renewed = await store.renewTaskLease({ ...lease, leaseMs: 30_000 });
+            if (!renewed) {
+              controller.abort(new Error('Task lease expired or was fenced by another worker'));
+              return;
+            }
+            await store.updateTaskWithFence(agentId, taskId, lease, { heartbeatAt: new Date().toISOString() });
+          } catch {
+            controller.abort(new Error('Task lease heartbeat failed'));
+          } finally { heartbeatBusy = false; }
+        }, 10_000);
+        heartbeatTimer.unref?.();
+      }
+      await emit({ type: 'turn.started', agentId, taskId, at: startedAt });
+
+
       for (let step = 0; step < maxSteps; step++) {
         if (request.signal?.aborted) throw new Error('Turn cancelled');
         const history = await store.loadHistory(agentId);
@@ -167,7 +230,7 @@ export function createAgentRuntime(options = {}) {
           instructions: safeAgentPrompt(agentId, configuredPrompt),
           input: history,
           tools,
-          signal: request.signal,
+          signal,
           onDelta: async (delta) => emit({
             type: 'model.delta', agentId, taskId, ...delta, at: new Date().toISOString()
           })
@@ -175,7 +238,8 @@ export function createAgentRuntime(options = {}) {
         if (!response || !Array.isArray(response.output)) {
           throw new Error('Model adapter returned an invalid Responses API result');
         }
-        await store.appendHistory(agentId, response.output);
+        if (lease && typeof store.appendHistoryWithFence === 'function') await store.appendHistoryWithFence(agentId, response.output, lease);
+        else await store.appendHistory(agentId, response.output);
         await emit({ type: 'model.responded', agentId, taskId, step, toolCount: tools.length });
 
         const calls = response.output.filter((item) => item?.type === 'function_call');
@@ -194,7 +258,8 @@ export function createAgentRuntime(options = {}) {
               call_id: call.call_id ?? randomUUID(),
               output: JSON.stringify({ ok: false, error: { code: 'TOOL_CALL_LIMIT', message: 'Turn reached its maximum tool-call limit. Do not continue issuing calls.' } })
             };
-            await store.appendHistory(agentId, [limitOutput]);
+            if (lease && typeof store.appendHistoryWithFence === 'function') await store.appendHistoryWithFence(agentId, [limitOutput], lease);
+            else await store.appendHistory(agentId, [limitOutput]);
             status = 'limit_reached';
             break;
           }
@@ -223,7 +288,7 @@ export function createAgentRuntime(options = {}) {
                 agentId,
                 taskId,
                 input: args,
-                signal: request.signal
+                signal
               });
               callOutput = outputForModel(result);
               await emit({
@@ -234,11 +299,13 @@ export function createAgentRuntime(options = {}) {
               });
             }
           }
-          await store.appendHistory(agentId, [{
+          const outputItems = [{
             type: 'function_call_output',
             call_id: callId,
             output: callOutput
-          }]);
+          }];
+          if (lease && typeof store.appendHistoryWithFence === 'function') await store.appendHistoryWithFence(agentId, outputItems, lease);
+          else await store.appendHistory(agentId, outputItems);
         }
 
         if (status === 'limit_reached') break;
@@ -249,22 +316,32 @@ export function createAgentRuntime(options = {}) {
         finalText = 'I stopped because this turn reached its maximum number of reasoning steps. Review the task state before continuing.';
       }
       const finishedAt = new Date().toISOString();
-      await store.updateTask(agentId, taskId, { status, output: finalText, toolCalls, finishedAt });
+      if (lease && typeof store.updateTaskWithFence === 'function') await store.updateTaskWithFence(agentId, taskId, lease, { status, output: finalText, toolCalls, finishedAt });
+      else await store.updateTask(agentId, taskId, { status, output: finalText, toolCalls, finishedAt });
       await emit({ type: 'turn.finished', agentId, taskId, status, toolCalls, at: finishedAt });
       return { ok: status === 'completed', agentId, taskId, status, output: finalText, toolCalls };
     } catch (error) {
       const finishedAt = new Date().toISOString();
       status = request.signal?.aborted ? 'cancelled' : 'failed';
       try {
-        await store.updateTask(agentId, taskId, {
+        const patch = {
           status,
           error: String(error?.message ?? error).slice(0, 1000),
           toolCalls,
           finishedAt
-        });
+        };
+        if (lease && typeof store.updateTaskWithFence === 'function') await store.updateTaskWithFence(agentId, taskId, lease, patch);
+        else await store.updateTask(agentId, taskId, patch);
       } catch { /* retain the original execution error */ }
       await emit({ type: 'turn.failed', agentId, taskId, status, message: String(error?.message ?? error).slice(0, 500), at: finishedAt });
       throw error;
+    } finally {
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      request.signal?.removeEventListener('abort', abortFromCaller);
+      if (lease) {
+        activeLeases.delete(leaseKey(agentId, taskId));
+        await store.releaseTaskLease(lease).catch(() => false);
+      }
     }
   }
 
