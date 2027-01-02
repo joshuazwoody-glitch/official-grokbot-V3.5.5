@@ -30,7 +30,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not stop GrokBot cleanly; update was not
 & $git.Source pull --ff-only origin $branch
 if ($LASTEXITCODE -ne 0) { throw 'Git update failed. Resolve the branch state manually; the updater did not reset local commits.' }
 
-& npm install --ignore-scripts --no-audit --no-fund
+& npm install --package-lock=false --ignore-scripts --no-audit --no-fund
 if ($LASTEXITCODE -ne 0) { throw 'npm dependency update failed.' }
 
 & npm run desktop:build
