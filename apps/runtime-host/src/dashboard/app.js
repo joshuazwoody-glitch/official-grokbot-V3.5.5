@@ -107,6 +107,20 @@
       state.selectedAgent = state.agents[0]?.agentId || '';
       $('#global-agent-select').value = state.selectedAgent;
     }
+    const sidebar = $('#sidebar-agent-list');
+    if (sidebar) {
+      sidebar.className = 'sidebar-agent-list';
+      sidebar.innerHTML = state.agents.length ? state.agents.map((agent) => {
+        const config = agent.config || {};
+        const name = config.name || agent.agentId;
+        const selected = agent.agentId === state.selectedAgent;
+        const running = state.tasks.some((task) => task.agentId === agent.agentId && task.status === 'running');
+        return '<button type="button" class="sidebar-agent-row' + (selected ? ' is-selected' : '') + '" data-action="select-agent" data-agent="' + esc(agent.agentId) + '">' +
+          '<span class="sidebar-agent-avatar">' + esc(String(name).trim().charAt(0).toUpperCase() || 'G') + '</span>' +
+          '<span class="sidebar-agent-copy"><strong>' + esc(name) + '</strong><small>' + esc(running ? 'Working…' : (config.role || 'AI teammate')) + '</small></span>' +
+          (running ? '<span class="sidebar-agent-status" aria-label="Working"></span>' : '') + '</button>';
+      }).join('') : '<p class="muted tiny sidebar-empty">No agents yet. Create one in Agents.</p>';
+    }
   }
   function renderAgentList() {
     const target = $('#agent-list');
