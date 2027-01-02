@@ -26,17 +26,19 @@
       <button id="new-chat" class="new-chat-button" type="button"><span>＋</span> New chat</button>
       <div class="sidebar-label">WORKSPACE</div>
       <nav id="main-nav" aria-label="Main navigation">
-        <button class="nav-item active" data-view="workspace"><span>◫</span> Chat</button>
-        <button class="nav-item" data-view="tasks"><span>◷</span> Task history</button>
+        <button class="nav-item active" data-view="workspace"><span>✳</span> Ask</button>
+        <button class="nav-item" data-view="tasks"><span>◷</span> History</button>
         <button class="nav-item" data-view="agents"><span>◇</span> Agents</button>
-        <button class="nav-item" data-view="providers"><span>✳</span> Models</button>
+        <button class="nav-item" data-view="providers"><span>◉</span> Models</button>
         <button class="nav-item" data-view="tools"><span>⌘</span> Tools</button>
-        <div class="sidebar-label sidebar-label-spaced">ADMINISTRATION</div>
-        <button class="nav-item" data-view="overview"><span>◌</span> System overview</button>
-        <button class="nav-item" data-view="approvals"><span>◈</span> Approvals</button>
-        <button class="nav-item" data-view="mcp"><span>⇄</span> MCP servers</button>
-        <button class="nav-item" data-view="diagnostics"><span>⌁</span> Diagnostics</button>
-        <button class="nav-item" data-view="settings"><span>⚙</span> Settings</button>
+        <details class="sidebar-admin">
+          <summary>Administration</summary>
+          <button class="nav-item" data-view="overview"><span>◌</span> System overview</button>
+          <button class="nav-item" data-view="approvals"><span>◈</span> Approvals</button>
+          <button class="nav-item" data-view="mcp"><span>⇄</span> MCP servers</button>
+          <button class="nav-item" data-view="diagnostics"><span>⌁</span> Diagnostics</button>
+          <button class="nav-item" data-view="settings"><span>⚙</span> Settings</button>
+        </details>
       </nav>
       <div class="sidebar-label sidebar-label-spaced">YOUR TEAM</div>
       <div id="sidebar-agent-list" class="sidebar-agent-list"><p class="muted tiny">Connect to load agents.</p></div>
