@@ -378,7 +378,31 @@
     $('#runtime-health').className = 'pill ' + (health.ok ? 'success' : 'danger');
     $('#runtime-health-detail').textContent = 'Service ' + (health.service || 'runtime host') + ' · version ' + (health.version ?? 'unknown') + ' · ' + location.origin;
     renderAgentList(); renderOverview(); renderTasks(); renderChatHistory(); renderProviders(); renderApprovals(); renderMcp();
-    $('#runtime-origin').textContent = location.origin;
+    // Keep the Grok-style composer compact while allowing longer prompts.
+  const chatInput = $('#chat-input');
+  function resizeComposer() {
+    if (!chatInput) return;
+    chatInput.style.height = 'auto';
+    chatInput.style.height = Math.min(chatInput.scrollHeight, 190) + 'px';
+  }
+  chatInput?.addEventListener('input', resizeComposer);
+  chatInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      $('#chat-form').requestSubmit();
+    }
+  });
+  $('#chat-form').addEventListener('submit', () => {
+    requestAnimationFrame(resizeComposer);
+  });
+  chatInput?.addEventListener('focus', () => {
+    chatInput.closest('.chat-form')?.classList.add('composer-focused');
+  });
+  chatInput?.addEventListener('blur', () => {
+    chatInput.closest('.chat-form')?.classList.remove('composer-focused');
+  });
+
+  $('#runtime-origin').textContent = location.origin;
     if (state.selectedAgent) await refreshAgentDetails();
   }
   async function refreshAgentDetails() {
