@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>GrokBot · AI workspace</title>
+  <title>GrokBot</title>
   <link rel="stylesheet" href="/dashboard.css">
   <script src="/dashboard.js" defer></script>
 </head>
@@ -104,30 +104,27 @@
       </section>
 
       <section id="view-workspace" class="view active">
-        <div class="page-heading"><div><p class="eyebrow">AGENT OPERATIONS</p><h1>Chat</h1><p class="muted">A focused workspace for your agents, models and work.</p></div></div>
-        <div id="workspace-no-agent" class="chat-empty-state"><div class="empty-orb">G</div><h2>Start a conversation</h2><p>Select an agent or create one to begin. Your agent runs through the authenticated local runtime.</p><button class="button button-primary" type="button" data-go="agents">Choose or create an agent</button></div>
+        <div class="page-heading"><div><p class="eyebrow">GROKBOT</p><h1>Ask</h1></div></div>
+        <div id="workspace-no-agent" class="chat-empty-state"><div class="empty-orb">G</div><h2>What's on your mind?</h2><p>Connect GrokBot to your local runtime, then choose an agent from your team to get started.</p><button class="button button-primary" type="button" data-go="agents">Create your first agent</button></div>
         <div id="workspace-content" class="workspace-grid hidden">
           <div class="workspace-main">
             <article class="panel">
               <div class="panel-heading chat-heading"><div class="active-agent-identity"><span class="active-agent-avatar" aria-hidden="true">G</span><div><p class="eyebrow">TEAMMATE</p><h2 id="workspace-agent-title">Choose an agent</h2><p id="workspace-agent-subtitle" class="muted tiny">Select an agent to start</p></div></div><div class="row-actions"><button id="open-desktop" class="button button-quiet" disabled>Open computer ↗</button></div></div>
-              <div id="chat-transcript" class="chat-transcript" aria-live="polite" aria-label="Conversation"><div class="chat-welcome"><div class="welcome-mark">G</div><h2>What would you like to work on?</h2><p>Ask an agent to research, build, analyze or use its assigned tools.</p></div></div>
+              <div id="chat-transcript" class="chat-transcript" aria-live="polite" aria-label="Conversation"><div class="chat-welcome"><div class="welcome-mark">G</div><h2>What's on your mind?</h2><p>Ask your selected GrokBot agent to think, research, build or get work done.</p></div></div>
+              <form id="agent-model-form" class="composer-model-form">
+                <label for="agent-model-select">Model</label>
+                <select id="agent-model-select" aria-label="Agent model"></select>
+                <button class="composer-model-apply" type="submit">Apply</button>
+                <p id="agent-model-message" class="form-message" role="status"></p>
+              </form>
               <form id="chat-form" class="chat-form">
                 <label class="sr-only" for="chat-input">Message to agent</label>
-                <textarea id="chat-input" rows="3" maxlength="12000" placeholder="Message your agent…" aria-label="Message your agent" required></textarea>
-                <div class="composer-footer"><span class="muted tiny">A new task is created for each message · conversation continuity is not yet supported</span><button type="submit" class="button button-primary">Send <span aria-hidden="true">↑</span></button></div>
+                <textarea id="chat-input" rows="2" maxlength="12000" placeholder="Ask anything…" aria-label="Message to agent" required></textarea>
+                <div class="composer-footer"><span class="muted tiny">Each send starts a new task. Multi-turn chat memory is not yet supported.</span><button type="submit" class="button button-primary" aria-label="Send message"><span aria-hidden="true">↑</span></button></div>
               </form>
             </article>
           </div>
           <div class="workspace-side">
-            <article class="panel">
-              <h2>Model selection</h2>
-              <p class="muted tiny">The selected model must be configured and have explicit capability metadata.</p>
-              <form id="agent-model-form" class="form-grid">
-                <label>Provider / model<select id="agent-model-select"></select></label>
-                <button class="button button-secondary" type="submit">Apply model</button>
-                <p id="agent-model-message" class="form-message" role="status"></p>
-              </form>
-            </article>
             <article class="panel agent-task-panel"><div class="panel-heading"><h2>Recent runs</h2><button id="refresh-agent-tasks" class="button button-quiet">Refresh</button></div><div id="agent-task-list" class="stack-list empty-state">No task history.</div></article>
             <details class="workspace-tools-drawer">
               <summary>Agent tools, files & activity</summary>
