@@ -411,7 +411,7 @@
     ).join('');
     populateDelegationTargets();
     $('#workspace-agent-title').textContent = config.name || agentId;
-    $('#workspace-agent-subtitle').textContent = agentId + ' · ' + (config.role || 'custom');
+    $('#workspace-agent-subtitle').textContent = (config.role || 'custom') + (config.model ? ' · ' + config.model : '') + ' · ' + agentId;
     $('#agent-model-select').innerHTML = modelOptions(config.model || '', false);
     $('#open-desktop').disabled = false;
     renderTools(tools.tools || []);

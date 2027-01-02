@@ -12,7 +12,7 @@
   <header class="topbar">
     <a class="brand" href="/dashboard" aria-label="GrokBot home">
       <span class="brand-mark">G</span>
-      <span><strong>GrokBot</strong><small>YOUR AI WORKSPACE</small></span>
+      <span><strong>GrokBot</strong><small>AI TEAMMATES</small></span>
     </a>
     <div class="top-status"><button id="theme-toggle" class="button button-quiet" type="button" aria-label="Toggle light theme">☼ Theme</button>
       <span id="connection-dot" class="status-dot"></span>
@@ -109,17 +109,13 @@
         <div id="workspace-content" class="workspace-grid hidden">
           <div class="workspace-main">
             <article class="panel">
-              <div class="panel-heading chat-heading"><div><p class="eyebrow">ACTIVE AGENT</p><h2 id="workspace-agent-title">Choose an agent</h2><p id="workspace-agent-subtitle" class="muted tiny">Select an agent to start</p></div><div class="row-actions"><button id="open-desktop" class="button button-quiet" disabled>Open desktop ↗</button></div></div>
+              <div class="panel-heading chat-heading"><div class="active-agent-identity"><span class="active-agent-avatar" aria-hidden="true">G</span><div><p class="eyebrow">TEAMMATE</p><h2 id="workspace-agent-title">Choose an agent</h2><p id="workspace-agent-subtitle" class="muted tiny">Select an agent to start</p></div></div><div class="row-actions"><button id="open-desktop" class="button button-quiet" disabled>Open computer ↗</button></div></div>
               <div id="chat-transcript" class="chat-transcript" aria-live="polite" aria-label="Conversation"><div class="chat-welcome"><div class="welcome-mark">G</div><h2>What would you like to work on?</h2><p>Ask an agent to research, build, analyze or use its assigned tools.</p></div></div>
               <form id="chat-form" class="chat-form">
                 <label class="sr-only" for="chat-input">Message to agent</label>
                 <textarea id="chat-input" rows="3" maxlength="12000" placeholder="Message your agent…" aria-label="Message your agent" required></textarea>
-                <div class="composer-footer"><span class="muted tiny">Each send starts a separate task · multi-turn context and streaming are not implemented yet</span><button type="submit" class="button button-primary">Send <span aria-hidden="true">↑</span></button></div>
+                <div class="composer-footer"><span class="muted tiny">A new task is created for each message · conversation continuity is not yet supported</span><button type="submit" class="button button-primary">Send <span aria-hidden="true">↑</span></button></div>
               </form>
-            </article>
-            <article class="panel">
-              <div class="panel-heading"><h2>Task history</h2><button id="refresh-agent-tasks" class="button button-quiet">Refresh</button></div>
-              <div id="agent-task-list" class="stack-list empty-state">No task history.</div>
             </article>
           </div>
           <div class="workspace-side">
@@ -131,6 +127,10 @@
                 <button class="button button-secondary" type="submit">Apply model</button>
                 <p id="agent-model-message" class="form-message" role="status"></p>
               </form>
+            </article>
+            <article class="panel agent-task-panel">
+              <div class="panel-heading"><h2>Recent runs</h2><button id="refresh-agent-tasks" class="button button-quiet">Refresh</button></div>
+              <div id="agent-task-list" class="stack-list empty-state">No task history.</div>
             </article>
             <details class="workspace-tools-drawer">
               <summary>Agent tools, files & activity</summary>
